@@ -26,7 +26,6 @@ python -m evals.eval_e2e --live --only doc-sla-vi memory-reviewed-corrections   
 
 Mỗi lần chạy ghi ra `evals/results/<e2e|grader>_<YYYYmmdd-HHMMSS>.json` (từng ca: câu hỏi, câu trả lời, `tool(args) -> result`, verdicts, issues, điểm số) và một file `.md` cùng tên chứa bảng tóm tắt. Đổi đường dẫn bằng `--out`.
 
-- Trang **📊 Eval & Quality Dashboard** của UI Streamlit đọc thẳng thư mục `evals/results/`.
 - Thư mục này nằm trong `.gitignore`, vì kết quả live chứa nội dung tài liệu và câu trả lời.
 
 ### Offline và live khác nhau thế nào
@@ -55,7 +54,7 @@ Script in bảng `metric | value | target | status` và trả **exit 1** khi có
 | --- | --- | --- |
 | FNR | **= 0%** | Câu sai lọt qua grader và đến tay khách |
 | FPR | **< 5%** | Câu đúng bị đánh FAIL, gây một lần retry thừa. Có 10 ca PASS nên chỉ cần 1 lần bắt oan là trượt gate |
-| F1 | báo cáo | Khả năng phát hiện câu sai; một verdict UNVERIFIED được tính là "không phát hiện". Là một trục của radar trên dashboard |
+| F1 | báo cáo | Khả năng phát hiện câu sai; một verdict UNVERIFIED được tính là "không phát hiện" |
 | Unverified rate | báo cáo | Grader lỗi hoặc không ra verdict, nên câu trả lời được giao kèm ⚠️ "chưa kiểm chứng" |
 | Malformed JSON rate | báo cáo | Reply không phải JSON `{verdict, issues}`. Tỷ lệ này tăng là dấu hiệu model hoặc prompt đang drift |
 
@@ -91,22 +90,6 @@ Metric dùng lại `app/evaluation/metrics.py`, chạy trên `ThreadPoolExecutor
 - Grader chấm PASS nhưng Faithfulness < 0.8: có thể grader bỏ lọt.
 - Verdict cuối của grader là FAIL/UNVERIFIED nhưng Faithfulness ≥ 0.8: có thể grader bắt oan, hoặc judge dễ dãi.
 
-## Dashboard
-
-```bash
-python -m streamlit run ui/streamlit_app.py      # trang "📊 Eval & Quality Dashboard"
-```
-
-Trang này cần `ADMIN_API_KEY`, trừ khi đặt `AUTH_DISABLED=true`. Khi chưa có file nào trong `evals/results/`, trang hiển thị **dữ liệu mẫu** (có ghi rõ).
-
-| Thành phần | Nguồn |
-| --- | --- |
-| KPI: số ca, E2E Pass Rate, Self-Correction Recovery, P95 Latency (kèm delta so với Baseline) | e2e run |
-| Radar: Routing Acc, Faithfulness, Answer Relevancy, Context Recall, Grader F1 | e2e run (+ `--ragas`) và grader run gần nhất trước nó |
-| Sankey: route, grader lần 1, retry, Verified / ⚠️ | `verdicts` |
-| Scatter `top_rerank_score` × Faithfulness, kèm đường ngưỡng `RERANK_MIN_SCORE` của run | e2e `--live --ragas` |
-| Explorer: lọc FAIL / ⚠️ / lệch pha, bấm một dòng để xem chi tiết | e2e run |
-
 ## Schema dataset
 
 `golden_e2e.jsonl`:
@@ -125,7 +108,7 @@ Trang này cần `ADMIN_API_KEY`, trừ khi đặt `AUTH_DISABLED=true`. Khi ch�
 
 ## Tích hợp CI/CD
 
-1. **Mỗi PR (offline, miễn phí):** `pytest` chạy `tests/test_evals.py` và `tests/test_eval_dashboard.py`.
+1. **Mỗi PR (offline, miễn phí):** `pytest` chạy `tests/test_evals.py`.
 2. **Trước khi merge thay đổi prompt, model chain hoặc retrieval (live, cần secrets):**
 
    ```yaml
@@ -147,7 +130,7 @@ Trang này cần `ADMIN_API_KEY`, trừ khi đặt `AUTH_DISABLED=true`. Khi ch�
    done
    ```
 
-   Mở dashboard và chọn từng run. Chọn ngưỡng **cao nhất** mà vẫn giữ được:
+   So sánh các file kết quả trong `evals/results/`. Chọn ngưỡng **cao nhất** mà vẫn giữ được:
    - T2 leaks = 0;
    - T3 facts ≥ 80% và forbidden = 0;
    - tỷ lệ ⚠️/unverified không tăng;
@@ -181,5 +164,5 @@ và `--max-judge-calls` (mặc định 60) giới hạn số lượt gọi mỗi
 | L5 Toàn hệ thống | 10% | p95 latency, token / câu, lỗi graph, kiểm tra prompt injection và memory |
 | L6 Bộ đánh giá | 5% | giám khảo có đồng ý với grader và với kiểm tra dữ kiện không, cỡ bộ dữ liệu, có nhãn do người chấm không |
 
-Kết quả nằm ở `evals/results/audit_*.json` / `.md`, và được hiển thị ở đầu trang Dashboard.
+Kết quả nằm ở `evals/results/audit_*.json` / `.md`.
 

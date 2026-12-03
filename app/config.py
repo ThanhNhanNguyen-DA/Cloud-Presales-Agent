@@ -51,21 +51,31 @@ def models_for(role: str | None = None) -> list[str]:
     return GROQ_MODELS
 
 
-def validate_config() -> None:
-    """
-    Fail fast when a required setting is missing.
+def _unset(value: str | None) -> bool:
+    """Empty, or still the placeholder copied from .env.example / .env.staging.example."""
+    v = (value or "").strip().lower()
+    return not v or "change-me" in v or "your_" in v or "your-" in v
 
-    Called when the API starts (and before the first LLM / Supabase client is built),
-    not at import time — so tests and tooling can import the app without a real .env.
+
+def validate_config(server: bool = False) -> None:
     """
-    missing = [
-        name
-        for name, value in (
-            ("GROQ_API_KEY", GROQ_API_KEY),
-            ("SUPABASE_URL", SUPABASE_URL),
-            ("SUPABASE_SECRET_KEY (or SUPABASE_KEY)", SUPABASE_KEY),
-        )
-        if not value
+    Fail fast when a required setting is missing (or still a placeholder), listing all of them.
+
+    Called when the API starts (server=True) and before the first Supabase client is built,
+    not at import time — so tests and tooling can import the app without a real .env.
+    `server=True` adds the API keys, which scripts (ingestion, evals) don't need.
+    AUTH_DISABLED=true (throwaway local runs) waives them, as app/security.py allows.
+    """
+    required = [
+        ("GROQ_API_KEY", GROQ_API_KEY),
+        ("SUPABASE_URL", SUPABASE_URL),
+        ("SUPABASE_SECRET_KEY (or SUPABASE_KEY)", SUPABASE_KEY),
     ]
+    if server and os.getenv("AUTH_DISABLED", "").strip().lower() not in {"1", "true", "yes"}:
+        required += [("API_KEYS", os.getenv("API_KEYS")), ("ADMIN_API_KEY", os.getenv("ADMIN_API_KEY"))]
+    missing = [name for name, value in required if _unset(value)]
     if missing:
-        raise ValueError(f"Missing required settings in .env: {', '.join(missing)}")
+        raise ValueError(
+            f"Missing or placeholder settings: {', '.join(missing)}. "
+            "Set them in the environment or .env (see .env.example / .env.staging.example)."
+        )

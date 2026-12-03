@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 DATASETS = Path(__file__).parent / "datasets"
-RESULTS = Path(__file__).parent / "results"  # read by the Streamlit eval dashboard (ui/eval_data.py)
+RESULTS = Path(__file__).parent / "results"
 OFFLINE_ENV = {  # same dummies as tests/conftest.py, so importing an eval under pytest changes nothing
     "GROQ_API_KEY": "test-groq-key",
     "SUPABASE_URL": "http://127.0.0.1:54321",

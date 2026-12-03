@@ -52,7 +52,7 @@ def embed_query(text: str) -> list:
 
     Qwen3-Embedding is trained with an instruction prefix on the query side only (the
     model's built-in "query" prompt); documents are embedded without it (embed_text).
-    Measured on data/eval/retrieval_eval.json: MRR@10 0.81 -> 0.83 and 4x faster batches.
+    Measured on evals/retrieval/ranking.json: MRR@10 0.81 -> 0.83 and 4x faster batches.
     """
     model = get_embedding_model()
     prompts = getattr(model, "prompts", {}) or {}

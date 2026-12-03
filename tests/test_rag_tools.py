@@ -102,3 +102,53 @@ def test_empty_category_filter_retries_without_it(rpc):
     assert "svc7" in out
 
 
+
+
+def test_hyde_adds_a_vector_channel_but_reranks_with_the_original_question(rpc, monkeypatch):
+    monkeypatch.setenv("HYDE_ENABLED", "true")
+    rpc.rpc.return_value.execute.side_effect = [MagicMock(data=[_doc(1)]), MagicMock(data=[_doc(2)])]
+    fake = MagicMock()
+    fake.predict.return_value = [0.9, 0.8]
+    with patch.object(rag_tools, "_hyde_passage", return_value="ELB distributes traffic."), \
+         patch.object(reranker, "get_reranker", return_value=fake):
+        result = rag_tools.retrieve_documents("ELB là gì?")
+    assert result.method == "vector+hyde"
+    assert {d["id"] for d in result.documents} == {"1", "2"}
+    assert all(q.startswith("ELB (Elastic Load Balancer) là gì") for q, _ in fake.predict.call_args.args[0])
+
+
+def test_hyde_failure_falls_back_to_the_question(rpc, monkeypatch):
+    monkeypatch.setenv("HYDE_ENABLED", "true")
+    rpc.rpc.return_value.execute.return_value = MagicMock(data=[_doc(1)])
+    with patch.object(rag_tools, "_hyde_passage", return_value=None), \
+         patch.object(reranker, "rerank_enabled", return_value=False):
+        result = rag_tools.retrieve_documents("q")
+    assert result.method == "vector" and [d["id"] for d in result.documents] == ["1"]
+    assert any("Hypothetical-answer" in n for n in result.notes)
+
+
+LONG = ("Cloud Server supports snapshots. " * 6 + "The SLA for Cloud Server is 99.95% monthly uptime. "
+        + "Billing is per hour. " * 3 + "Support is available by ticket. " * 6)
+
+
+def test_compression_keeps_relevant_sentences_and_neighbours():
+    sentences = [s for s in LONG.split(". ") if s]
+    fake = MagicMock()
+    fake.predict.side_effect = lambda pairs, **_: [0.9 if "SLA" in s else 0.0 for _, s in pairs]
+    with patch.object(reranker, "get_reranker", return_value=fake):
+        [doc] = reranker.compress_documents("SLA?", [_doc(1, content=LONG)])
+    assert doc["compressed"] and "99.95%" in doc["content"]
+    assert "snapshots" in doc["content"] and "Billing" in doc["content"]   # neighbours kept
+    assert "Support" not in doc["content"] and len(doc["content"]) < len(LONG) and len(sentences) > 3
+
+
+def test_compression_keeps_short_tables_and_errors_whole():
+    table = "| Plan | Price |\n" + "| A | 100 |\n" * 40
+    fake = MagicMock()
+    fake.predict.return_value = []
+    with patch.object(reranker, "get_reranker", return_value=fake):
+        docs = [_doc(1, content="short"), _doc(2, content=table)]
+        assert reranker.compress_documents("q", docs) == docs
+    with patch.object(reranker, "get_reranker", side_effect=RuntimeError("OOM")):
+        docs = [_doc(1, content=LONG)]
+        assert reranker.compress_documents("q", docs) == docs

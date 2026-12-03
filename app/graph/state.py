@@ -4,7 +4,7 @@ LangGraph State definition for the Cloud Presales Agent system.
 
 from typing import Any, Literal, TypedDict
 
-Route = Literal["calculator", "document", "general"]
+Route = Literal["calculator", "document", "general", "lead"]
 
 
 class GraphState(TypedDict):
@@ -27,6 +27,8 @@ class GraphState(TypedDict):
         retry_count: Number of grading retries performed, to bound the retry loop (Phase 8).
         grader_feedback: What the Grounding Grader found wrong on a FAIL; passed to the agent
             on the retry so it can correct itself (None when the answer passed).
+        form_prefill: Lead Agent only — {"kind", ...fields the user already gave} for the UI
+            to open a pre-filled contact/config form. Nothing is saved until the user submits.
     """
     messages: list[Any]
     session_id: str | None
@@ -39,3 +41,4 @@ class GraphState(TypedDict):
     grading_passed: bool | None
     retry_count: int | None
     grader_feedback: str | None
+    form_prefill: dict | None

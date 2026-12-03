@@ -64,13 +64,3 @@ def test_overall_reweights_missing_layers():
     assert audit.overall(layers) == round((0.25 * 80 + 0.30 * 60) / 0.55, 1)
     assert audit.overall({k: {"score": None} for k in audit.WEIGHTS}) is None
 
-
-def test_dashboard_reads_audits(tmp_path):
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-    import eval_data
-    (tmp_path / "audit_1.json").write_text(json.dumps({"overall": 70, "layers": {"L1_store": {"score": 70}}}))
-    (tmp_path / "audit_2.json").write_text("{broken")
-    audits = eval_data.load_audits(tmp_path)
-    assert [a["name"] for a in audits] == ["audit_1"] and audits[0]["overall"] == 70

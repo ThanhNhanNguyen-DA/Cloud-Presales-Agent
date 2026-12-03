@@ -2,7 +2,7 @@
 Cross-encoder reranking for RAG results.
 
 Vector search gives a candidate list fast; a cross-encoder then reads (question, chunk)
-pairs together and re-scores them. Measured on data/eval/retrieval_eval.json (60 questions,
+pairs together and re-scores them. Measured on evals/retrieval/ranking.json (60 questions,
 candidates = top 15 from vector search, RTX 3060, fp16):
 
     first stage only            Hit@1 0.72  MRR 0.83
@@ -100,7 +100,59 @@ def rank_documents(query: str, docs: list[dict[str, Any]], top_k: int,
     return RerankResult(unique[:top_k], "scored", min_score)
 
 
-def rerank(query: str, docs: list[dict[str, Any]], top_k: int,
-           min_score: float = RERANK_MIN_SCORE) -> list[dict[str, Any]]:
-    """Compatibility helper for callers that only need the accepted documents."""
-    return rank_documents(query, docs, top_k, min_score).documents
+
+COMPRESS_MIN_SCORE = float(os.getenv("COMPRESS_MIN_SCORE", "0.05"))
+COMPRESS_MIN_CHARS = 400   # shorter chunks are already focused
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _is_table(text: str) -> bool:
+    """Price/spec tables lose their meaning when split into 'sentences'."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    return "|" in text or (len(lines) >= 3 and sum(bool(re.search(r"\d", line)) for line in lines) > len(lines) * 0.6)
+
+
+def compress_documents(query: str, docs: list[dict[str, Any]],
+                       min_score: float = COMPRESS_MIN_SCORE) -> list[dict[str, Any]]:
+    """
+    Keep only the sentences of each passage the cross-encoder finds relevant to the query,
+    plus their neighbours (definitions, conditions). Metadata is untouched, so citations and
+    the grounding check still work. Any doubt (short chunk, table, model error, nothing kept)
+    keeps the passage whole: dropping evidence is worse than a longer context.
+    """
+    plans = []  # (doc index, sentences)
+    for i, doc in enumerate(docs):
+        text = doc.get("content") or ""
+        if len(text) >= COMPRESS_MIN_CHARS and not _is_table(text):
+            sentences = [s.strip() for s in _SENTENCE_END.split(text) if s.strip()]
+            if len(sentences) > 2:
+                plans.append((i, sentences))
+    if not plans:
+        return docs
+    pairs = [(query, s) for _, sentences in plans for s in sentences]
+    try:
+        scores = [float(s) for s in get_reranker().predict(pairs, batch_size=32)]
+        if len(scores) != len(pairs):
+            raise ValueError("Invalid reranker scores")
+    except Exception as exc:  # noqa: BLE001 - compression is optional
+        logger.warning("Context compression unavailable: %s", exc)
+        return docs
+    result = list(docs)
+    pos = 0
+    for i, sentences in plans:
+        own = scores[pos:pos + len(sentences)]
+        pos += len(sentences)
+        keep = {j + d for j, s in enumerate(own) if s >= min_score for d in (-1, 0, 1)}
+        keep = sorted(k for k in keep if 0 <= k < len(sentences))
+        if not keep or len(keep) == len(sentences):
+            continue
+        parts, previous = [], None
+        for k in keep:
+            if previous is not None and k != previous + 1:
+                parts.append("…")
+            parts.append(sentences[k])
+            previous = k
+        original = docs[i]["content"]
+        result[i] = {**docs[i], "content": " ".join(parts), "compressed": True,
+                     "original_chars": len(original)}
+    return result

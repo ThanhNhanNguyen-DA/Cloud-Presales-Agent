@@ -63,6 +63,24 @@ def test_server_refuses_to_start_without_keys():
         settings.validate()
 
 
+def test_validate_config_lists_missing_and_placeholder_settings(monkeypatch):
+    from app import config
+    config.validate_config(server=True)  # conftest's dummy values pass
+    monkeypatch.setattr(config, "GROQ_API_KEY", "your_groq_api_key_here")
+    monkeypatch.delenv("ADMIN_API_KEY")
+    monkeypatch.setenv("API_KEYS", "ui:change-me-to-a-random-key")
+    with pytest.raises(ValueError) as err:
+        config.validate_config(server=True)
+    assert all(name in str(err.value) for name in ("GROQ_API_KEY", "API_KEYS", "ADMIN_API_KEY"))
+    assert "SUPABASE_URL" not in str(err.value)
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        config.validate_config()  # scripts: API keys not required...
+    monkeypatch.setattr(config, "GROQ_API_KEY", "real")
+    config.validate_config()  # ...so this passes without them
+    monkeypatch.setenv("AUTH_DISABLED", "true")
+    config.validate_config(server=True)  # throwaway local run waives the API keys
+
+
 def test_api_key_labels():
     keys = security._parse_api_keys(["ui:abc", "bare-key"])
     assert keys["abc"] == "ui"

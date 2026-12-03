@@ -2,8 +2,9 @@
 RAG tools: semantic search over `cloud_documents` with cross-encoder reranking.
 
 Pipeline:
-  vector candidates + optional keyword candidates -> reciprocal rank fusion
-  -> provenance/scope checks -> rerank -> relevance cutoff -> top TOP_K with sources.
+  vector candidates (+ optional HyDE vector candidates) + optional keyword candidates
+  -> reciprocal rank fusion -> provenance/scope checks -> rerank -> relevance cutoff
+  -> top TOP_K (optionally compressed to their relevant sentences) with sources.
 
 The LLM chooses only the query (and a category filter); thresholds and counts
 are fixed here — the model used to pick values like match_count=10, threshold=0.5.
@@ -22,7 +23,7 @@ from langchain_core.tools import tool
 from app.db.supabase_client import supabase
 from app.tools.embedding_tool import embed_query
 from app.retrieval.ranking import eligible_documents, expand_aliases, lexical_query, reciprocal_rank_fusion
-from app.tools.reranker import RERANK_MIN_SCORE, rank_documents
+from app.tools.reranker import RERANK_MIN_SCORE, compress_documents, rank_documents
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,33 @@ VECTOR_THRESHOLD = 0.3     # loose: the reranker does the real filtering
 # Microsoft/Azure customer stories (scripts/pdf_casestudy_chunker.py): partner reference
 # material, not CMC Cloud's own documentation. Searched only when explicitly requested.
 CASE_STUDY_CATEGORY = "CaseStudy"
+
+
+HYDE_PROMPT = """Write 2-3 sentences that could appear in CMC Cloud's product documentation and
+answer the question below. Write in the SAME language as the question. Do not add a preamble.
+
+Question: {query}"""
+
+
+def _flag(name: str, default: str = "false") -> bool:
+    return os.getenv(name, default).strip().lower() not in {"0", "false", "no", ""}
+
+
+def _hyde_passage(query: str) -> str | None:
+    """
+    HyDE: a hypothetical answer passage, embedded as an extra vector query. It may contain
+    invented facts; that is harmless here because it only proposes candidates — the reranker
+    scores every candidate against the ORIGINAL question, and the keyword channel never sees it.
+    """
+    from app.llm import get_chat_llm  # lazy: retrieval evals import this module without an LLM
+
+    try:
+        llm = get_chat_llm(temperature=0, rate_limit_max_retries=0)  # never stall retrieval
+        text = str(llm.invoke(HYDE_PROMPT.format(query=query)).content or "").strip()
+        return text or None
+    except Exception as exc:  # noqa: BLE001 - HyDE is optional; the plain query still searches
+        logger.warning("HyDE passage unavailable: %s", exc)
+        return None
 
 
 @dataclass
@@ -96,9 +124,18 @@ def retrieve_documents(query: str, *, category: str | None = None,
         logger.warning("Vector retrieval unavailable: %s", exc)
         vector, vector_error = [], exc
         notes.append("Semantic retrieval unavailable; coverage may be incomplete.")
+    hyde: list[dict] = []
+    if vector_error is None and _flag("HYDE_ENABLED"):
+        passage = _hyde_passage(query)
+        try:
+            hyde = _vector_search(passage, category=category, exclude=exclude) if passage else []
+        except Exception as exc:  # noqa: BLE001 - the plain vector channel already answered
+            logger.warning("HyDE vector search failed: %s", exc)
+        if not passage:
+            notes.append("Hypothetical-answer search unavailable; using the question only.")
     keyword = []
     method = "vector"
-    enabled = hybrid if hybrid is not None else os.getenv("HYBRID_SEARCH_ENABLED", "true").lower() not in {"0", "false", "no"}
+    enabled = hybrid if hybrid is not None else _flag("HYBRID_SEARCH_ENABLED", "true")
     terms = lexical_query(query)
     if enabled and terms:
         try:
@@ -121,8 +158,13 @@ def retrieve_documents(query: str, *, category: str | None = None,
         raise RuntimeError(f"Document store unreachable: {vector_error}") from vector_error
     vector = eligible_documents(vector, category=category, exclude=exclude)
     keyword = eligible_documents(keyword, category=category, exclude=exclude)
-    candidates = reciprocal_rank_fusion(vector, keyword, limit=CANDIDATES * 2)
+    hyde = eligible_documents(hyde, category=category, exclude=exclude)
+    if hyde:
+        method += "+hyde"
+    candidates = reciprocal_rank_fusion(vector, hyde, keyword, limit=CANDIDATES * 2)
     ranked = rank_documents(query, candidates, top_k, min_score)
+    if ranked.status == "scored" and _flag("CONTEXT_COMPRESSION_ENABLED"):
+        ranked.documents = compress_documents(query, ranked.documents)
     if ranked.status == "disabled":
         notes.append("Relevance checking is disabled. These are unverified candidates, not confirmed answers.")
     elif ranked.status == "unavailable":
@@ -144,9 +186,10 @@ def _format(result: RetrievalResult, title: str) -> str:
         fetched = f" | fetched {meta['fetched_at'][:10]}" if meta.get("fetched_at") else ""
         score = f"{doc['rerank_score']:.2f}" if "rerank_score" in doc else "unscored"
         section = f" | Section: {meta['section_path']}" if meta.get("section_path") else ""
+        excerpt = " | Excerpt (relevant sentences only)" if doc.get("compressed") else ""
         lines.append(
             f"\n[{idx}] Service: {doc.get('service_name')} | Category: {doc.get('category')} | "
-            f"Source: {source}{section}{fetched} | Relevance: {score}\n{doc.get('content')}"
+            f"Source: {source}{section}{fetched} | Relevance: {score}{excerpt}\n{doc.get('content')}"
         )
     return "\n".join(lines)
 

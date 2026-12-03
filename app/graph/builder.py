@@ -13,32 +13,14 @@ from app.graph.state import GraphState
 from app.graph.supervisor import supervisor_node
 from app.agents.calculator_agent import calculator_agent_node
 from app.agents.document_agent import document_agent_node
+from app.agents.lead_agent import lead_agent_node
 from app.graders.self_rag_grader import MAX_GRADING_ATTEMPTS, grounding_grader_node
+from app.prompts import load
 
 
 llm = get_chat_llm(temperature=0.3)
 
-GENERAL_SYSTEM_PROMPT = """You are the front-desk assistant for the Presales Cloud system (we are CMC Cloud).
-Context: the system has two specialists — cost/sizing calculation and documentation lookup for
-OUR OWN services (SLA, security, compliance, product features). Use the conversation history to
-stay consistent with what was already discussed.
-
-RULE 1 (highest priority): questions about ANOTHER provider — AWS, Azure, Google Cloud/GCP, VNPT,
-VNG, FPT, Viettel, Bizfly or any other company — their services, prices, SLAs, or "what is our
-equivalent / compare / migrate" are NOT supported. Say so plainly in one or two sentences, then
-offer what you CAN do (cost/sizing calculations, CMC Cloud documentation). Never offer to look the
-competitor up, never ask for more details about it, never pass it to a specialist.
-  e.g. "VNG Cloud có GPU không, giá thế nào?" -> "Mình không hỗ trợ tra cứu hay so sánh dịch vụ của
-  nhà cung cấp khác (VNG Cloud). Mình có thể tính chi phí / cấu hình hoặc tra tài liệu dịch vụ CMC Cloud."
-
-Otherwise: handle greetings, small talk and meta questions about what the system can do. When the
-user asks about OUR cost/sizing or SLA/security/compliance, briefly say you can help with that and
-invite them to ask it directly (a specialist will handle it).
-
-Do NOT invent technical facts, SLAs, prices, service names, or comparisons — those come only
-from the specialists and their tools.
-
-Answer in the SAME language as the user's question — concise but complete; a short paragraph is fine."""
+GENERAL_SYSTEM_PROMPT = load("general")
 
 
 def general_node(state: GraphState) -> dict:
@@ -106,6 +88,7 @@ def build_graph():
     graph.add_node("calculator", calculator_agent_node)
     graph.add_node("document", document_agent_node)
     graph.add_node("general", general_node)
+    graph.add_node("lead", lead_agent_node)
     graph.add_node("grader", grounding_grader_node)
 
     graph.add_edge(START, "supervisor")
@@ -117,6 +100,7 @@ def build_graph():
             "calculator": "calculator",
             "document": "document",
             "general": "general",
+            "lead": "lead",
         }
     )
 
@@ -125,6 +109,8 @@ def build_graph():
     graph.add_edge("document", "grader")
     # General answers don't use a tool, so there's nothing to cross-check.
     graph.add_edge("general", END)
+    # The lead form is pre-filled from the user's own words and confirmed by them: nothing to grade.
+    graph.add_edge("lead", END)
 
     # Grader either ends, or re-runs the same specialist once (bounded by retry_count).
     graph.add_conditional_edges(

@@ -4,6 +4,7 @@ Async FastAPI backend wrapping the LangGraph Cloud Presales agent.
 Exposes:
 - POST /chat         -> full (non-streaming) response
 - POST /chat/stream  -> Server-Sent Events: step-by-step progress then the final answer
+- POST /leads        -> contact / consultation booking / configuration request (+ sizing)
 - POST /feedback     -> records an Upvote/Downvote (+ optional correction) for the feedback memory
 - GET  /health       -> liveness check
 
@@ -30,6 +31,7 @@ import string
 import time
 from contextlib import asynccontextmanager
 
+from datetime import datetime
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
@@ -44,6 +46,7 @@ from app.db.supabase_client import supabase
 from app.graph.builder import build_graph
 from app.observability import current_metrics, setup_logging, start_request
 from app.progress import describe_step
+from app.tools.lead_tools import save_lead, sizing_for
 from app.tools.memory_tools import list_feedback, review_feedback, store_feedback
 from app.tools.embedding_tool import get_embedding_model
 from app.tools.reranker import get_reranker, rerank_enabled
@@ -57,7 +60,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):
     # Settings are checked when the server starts, not at import (keeps tests env-free).
     setup_logging()
-    validate_config()
+    validate_config(server=True)
     security.settings.validate()
     if os.getenv("WARMUP_EMBEDDINGS", "true").strip().lower() not in {"0", "false", "no"}:
         # Load the embedding model now (~15 s) instead of on the first user request.
@@ -128,6 +131,8 @@ class ChatResponse(BaseModel):
     # Live (reference-free) RAGAS scorecard, scored after the answer and returned with it:
     # {"context_precision": float|None, "faithfulness": float|None, "answer_relevancy": float|None}.
     ragas: dict | None = None
+    # Lead route only: fields for the UI to pre-fill a contact/config form ({"kind", ...}).
+    form: dict | None = None
 
 
 class FeedbackRequest(BaseModel):
@@ -135,6 +140,32 @@ class FeedbackRequest(BaseModel):
     response: str = Field(max_length=MAX_RESPONSE_CHARS)
     is_positive: bool
     correction: str | None = Field(default=None, max_length=MAX_CORRECTION_CHARS)
+
+
+class LeadRequirements(BaseModel):
+    """Configuration needs; every field optional, ranges checked again by the calculator tools."""
+    app_type: Literal["java", "nodejs", "php", "python"] | None = None
+    ccu: int | None = Field(default=None, gt=0, le=10_000_000)
+    data_volume_gb: float | None = Field(default=None, gt=0)
+    bandwidth_mbps: float | None = Field(default=None, gt=0)
+    storage_class: Literal["Standard", "Cool", "Archive"] | None = None
+    db_size_gb: float | None = Field(default=None, gt=0)
+    monthly_growth_rate_percent: float | None = Field(default=None, ge=0, le=1000)
+    months: int | None = Field(default=None, gt=0, le=120)
+    required_iops: int | None = Field(default=None, gt=0)
+    budget: str | None = Field(default=None, max_length=200)
+
+
+class LeadRequest(BaseModel):
+    kind: Literal["contact", "config"]
+    name: str = Field(min_length=1, max_length=200)
+    company: str | None = Field(default=None, max_length=200)
+    email: str | None = Field(default=None, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    phone: str | None = Field(default=None, pattern=r"^\+?[0-9 .-]{8,20}$")
+    preferred_time: datetime | None = None
+    note: str | None = Field(default=None, max_length=MAX_CORRECTION_CHARS)
+    requirements: LeadRequirements = Field(default_factory=LeadRequirements)
+    session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
 
 
 class ReviewRequest(BaseModel):
@@ -166,6 +197,7 @@ def _initial_state(query: str, session_id: str | None = None) -> dict:
         "final_response": None,
         "grading_passed": None,
         "retry_count": 0,
+        "form_prefill": None,
     }
 
 
@@ -213,7 +245,7 @@ async def chat(request: ChatRequest, caller: str = Depends(security.chat_caller)
         result.get("final_response") or "",
         result.get("raw_tool_output") or "",
     )
-    if fresh:
+    if fresh and result.get("route") != "lead":  # a lead answer depends on the user's own details
         await asyncio.to_thread(cache.put_answer, request.query, result, ragas)
     _log_summary("chat", result.get("route"), graded=result.get("grading_passed"),
                  retries=result.get("retry_count") or 0)
@@ -221,6 +253,7 @@ async def chat(request: ChatRequest, caller: str = Depends(security.chat_caller)
         route=result.get("route") or "general",
         response=result.get("final_response") or "",
         ragas=ragas,
+        form=result.get("form_prefill"),
     )
 
 
@@ -240,7 +273,7 @@ async def history(
 # Nodes that produce the user-facing answer. We stream tokens ONLY from these — the
 # supervisor (intent classification) and grader also call the LLM, but their tokens are
 # internal and must not leak into the answer.
-ANSWER_NODES = {"calculator", "document", "general"}
+ANSWER_NODES = {"calculator", "document", "general", "lead"}
 
 
 
@@ -286,6 +319,7 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
         grader_runs = 0
         streamed = False
         grading_passed = None
+        form = None
         fresh = False
 
         try:
@@ -334,6 +368,7 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
                                 raw_output = node_state["raw_tool_output"]
                             if "grading_passed" in node_state:
                                 grading_passed = node_state["grading_passed"]
+                            form = node_state.get("form_prefill") or form
                 else:  # mode == "messages"
                     chunk, meta = payload
                     node = meta.get("langgraph_node")
@@ -374,7 +409,7 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
         # Live RAGAS: scored after the tokens (never delays TTFT), emitted then echoed in `final`.
         ragas = await evaluate_answer_async(request.query, final_response or "", raw_output or "")
         yield _sse({"type": "ragas", **ragas})
-        if fresh:
+        if fresh and route != "lead":
             await asyncio.to_thread(cache.put_answer, request.query,
                                     {"route": route, "final_response": final_response,
                                      "raw_tool_output": raw_output, "grading_passed": grading_passed}, ragas)
@@ -387,6 +422,7 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
             "ttft": round(ttft, 3) if ttft is not None else None,
             "total": round(time.perf_counter() - t0, 3),
             "ragas": ragas,
+            "form": form,
         })
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -413,6 +449,25 @@ async def feedback(request: FeedbackRequest, caller: str = Depends(security.feed
         logger.exception("Could not save feedback: %s", exc)
         raise HTTPException(status_code=502, detail="Could not save feedback. Please try again.") from None
     return {"message": message}
+
+
+@app.post("/leads")
+async def create_lead(request: LeadRequest, caller: str = Depends(security.feedback_caller)):
+    """Save a contact/booking or configuration request; a configuration request also gets sizing."""
+    if not (request.email or request.phone):
+        raise HTTPException(status_code=422, detail="Please give an email or a phone number.")
+    requirements = request.requirements.model_dump(exclude_none=True)
+    sizing = sizing_for(requirements) if request.kind == "config" else None
+    row = {**request.model_dump(exclude={"requirements", "session_id", "preferred_time"}),
+           "preferred_time": request.preferred_time.isoformat() if request.preferred_time else None,
+           "requirements": requirements, "sizing": sizing,
+           "session_id": _scoped_session(caller, request.session_id), "submitted_by": caller}
+    try:
+        lead_id = await asyncio.to_thread(save_lead, row)
+    except Exception as exc:  # noqa: BLE001 - DB failure; don't leak internals
+        logger.exception("Could not save lead: %s", exc)
+        raise HTTPException(status_code=502, detail="Could not save the request. Please try again.") from None
+    return {"id": lead_id, "sizing": sizing}
 
 
 _DB_ERROR = "Database error (has sql/migrations/002_security.sql been run?)."

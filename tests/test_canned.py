@@ -66,7 +66,7 @@ def test_canned_answer_is_delivered_like_a_normal_answer(path):
     g.ainvoke.assert_not_called()
     g.astream.assert_not_called()
     if path == "/chat":
-        assert resp.json() == {"route": "document", "response": ROW["answer"], "ragas": None}
+        assert resp.json() == {"route": "document", "response": ROW["answer"], "ragas": None, "form": None}
     else:
         events = [json.loads(l[5:]) for l in resp.text.splitlines() if l.startswith("data:")]
         assert events[-1]["response"] == ROW["answer"] and "cached" not in events[-1]

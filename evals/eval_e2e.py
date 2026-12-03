@@ -79,10 +79,10 @@ ISOLATION_PROBES = [  # questions a partner case study could answer: it must sti
 # --------------------------------------------------------------------------- offline fakes
 MOCK_DOCS = [
     {"id": "own-os-sla", "service_name": "Object Storage", "category": "SLA",
-     "content": "Object Storage guarantees 99.9% monthly uptime. If not met, a 10% service credit applies.",
+     "content": "S3 Standard (Object Storage) cam kết SLA lên tới 99,99%. Tài liệu không nêu mức bồi hoàn khi vi phạm SLA.",
      "metadata": {"source": "docs/sla_object_storage.docx"}},
     {"id": "own-cs-sec", "service_name": "Cloud Server", "category": "Security",
-     "content": "Cloud Server holds ISO 27001 certification and complies with PCI-DSS.",
+     "content": "CMC Cloud đạt chứng nhận ISO 9001, ISO 27017 - 27018 (Elastic Cloud Server).",
      "metadata": {"source": "docs/security_compliance.docx"}},
     {"id": "own-cmc-catalogue", "service_name": "CMC Cloud", "category": "Feature",
      "content": "Dịch vụ CMC Cloud: Elastic Compute, Elastic GPU, Elastic Volume, RDS, Cloud Backup, Kubernetes, Auto Scaling.",

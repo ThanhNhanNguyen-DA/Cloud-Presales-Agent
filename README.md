@@ -82,7 +82,7 @@ Mọi con số dưới đây đều được **đo trên hệ thống thật**, 
 
 **🧪 Chất lượng phần mềm**
 - **316 kiểm thử tự động**, chạy trong khoảng 8 giây, không cần mạng.
-- Có bộ đánh giá end-to-end, bộ đánh giá riêng cho AI kiểm tra số liệu, và trang **Dashboard chất lượng** để theo dõi.
+- Có bộ đánh giá end-to-end, bộ đánh giá riêng cho AI kiểm tra số liệu.
 
 ---
 
@@ -96,7 +96,7 @@ Mọi con số dưới đây đều được **đo trên hệ thống thật**, 
 | Chấm độ liên quan | BGE-reranker-v2-m3 (chạy trên máy) | Chọn đúng đoạn tài liệu |
 | Cơ sở dữ liệu | Supabase (PostgreSQL + pgvector) | Tài liệu, hội thoại, góp ý, câu trả lời mẫu |
 | Bộ nhớ đệm | Redis | Câu hỏi trùng không tốn chi phí |
-| Backend / Giao diện | FastAPI / Streamlit | API có streaming; giao diện chat tiếng Việt và dashboard |
+| Backend / Giao diện | FastAPI / Streamlit | API có streaming; giao diện chat tiếng Việt |
 
 ---
 
@@ -130,6 +130,8 @@ Mở giao diện tại **http://localhost:8501** và tài liệu API tại **htt
 | `API_KEYS`, `ADMIN_API_KEY` | Khóa truy cập (`label:key`); server không khởi động nếu thiếu |
 | `RERANK_MIN_SCORE` | Ngưỡng độ liên quan của tài liệu (0.1, **chưa hiệu chỉnh**; xem `docs/retrieval-quality.md`) |
 | `HYBRID_SEARCH_ENABLED` | Bật kênh tìm theo từ khóa (cần migration 004) |
+| `HYDE_ENABLED` | Thêm kênh tìm theo câu trả lời giả định (HyDE), mặc định tắt cho tới khi đo trên retrieval eval |
+| `CONTEXT_COMPRESSION_ENABLED` | Nén ngữ cảnh: chỉ giữ câu liên quan (cùng reranker), mặc định tắt |
 | `REDIS_URL`, `ANSWER_CACHE_TTL_SECONDS` | Cache câu hỏi trùng (mặc định 24 giờ; Redis lỗi thì vẫn chạy bình thường) |
 | `CANNED_ANSWERS_ENABLED`, `CANNED_MIN_SIMILARITY` | Câu trả lời mẫu đã duyệt (ngưỡng khớp 0.90) |
 
@@ -170,7 +172,7 @@ python -m scripts.eval_orchestrator --models groq:qwen/qwen3.8-27b   # benchmark
 python -m scripts.calibrate_retrieval reviewed.json --out calib.json # hiệu chỉnh ngưỡng trên dữ liệu đã gán nhãn
 ```
 
-Chi tiết: [`evals/README.md`](evals/README.md) (bộ đánh giá, dashboard) và [`docs/retrieval-quality.md`](docs/retrieval-quality.md) (truy xuất, ngưỡng, cách hiệu chỉnh).
+Chi tiết: [`evals/README.md`](evals/README.md) (bộ đánh giá) và [`docs/retrieval-quality.md`](docs/retrieval-quality.md) (truy xuất, ngưỡng, cách hiệu chỉnh).
 
 ### Cấu trúc thư mục
 
@@ -186,7 +188,7 @@ app/
   llm.py · config.py      Chuỗi mô hình có dự phòng · cấu hình
   security.py             Khóa API, giới hạn số lần gọi
   observability.py        Log có request id, số token, độ trễ
-ui/                       Giao diện Streamlit: chat + nhật ký hệ thống, dashboard chất lượng
+ui/                       Giao diện Streamlit: chat nhiều hội thoại + nhật ký hệ thống
 scripts/                  Nạp tài liệu, câu trả lời mẫu, các benchmark
 evals/                    Bộ đánh giá end-to-end, AI kiểm tra số liệu, RAGAS
 sql/                      Schema, dữ liệu mẫu, migrations

@@ -114,3 +114,44 @@ def test_feedback_endpoint_downvote_with_correction():
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v", "-s"])
+
+
+def _post_lead(body):
+    from unittest.mock import MagicMock
+    with patch("app.tools.lead_tools.supabase") as sb:
+        sb.table.return_value.insert.return_value.execute.return_value = MagicMock(data=[{"id": "lead-1"}])
+        return client.post("/leads", json=body), sb
+
+
+def test_lead_requires_email_or_phone_and_validates_them():
+    assert _post_lead({"kind": "contact", "name": "An"})[0].status_code == 422
+    assert _post_lead({"kind": "contact", "name": "An", "email": "not-an-email"})[0].status_code == 422
+
+
+def test_contact_lead_is_saved_with_the_requested_slot():
+    response, sb = _post_lead({"kind": "contact", "name": "An", "phone": "0912 345 678",
+                               "preferred_time": "2026-12-01T14:00:00", "session_id": "s1"})
+    assert response.status_code == 200 and response.json() == {"id": "lead-1", "sizing": None}
+    sb.table.assert_called_once_with("cloud_leads")
+    row = sb.table.return_value.insert.call_args.args[0]
+    assert row["preferred_time"].startswith("2026-12-01T14:00") and row["session_id"].endswith(":s1")
+
+
+def test_config_lead_gets_sizing_from_the_calculator_tools():
+    response, sb = _post_lead({"kind": "config", "name": "An", "email": "an@example.com",
+                               "requirements": {"app_type": "java", "ccu": 500}})
+    sizing = response.json()["sizing"]
+    assert response.status_code == 200 and set(sizing) == {"vm"} and "error" not in sizing["vm"]
+    assert sb.table.return_value.insert.call_args.args[0]["sizing"] == sizing
+
+
+def test_chat_returns_the_lead_form_and_does_not_cache_it():
+    result = {"route": "lead", "final_response": "Form below.", "raw_tool_output": None,
+              "form_prefill": {"kind": "contact", "name": "An"}}
+    with patch("app.main.graph") as mock_graph, patch("app.main.cache") as cache, \
+         patch("app.main.evaluate_answer_async", new=AsyncMock(return_value={})):
+        cache.get_answer.return_value = None
+        mock_graph.ainvoke = AsyncMock(return_value=result)
+        response = client.post("/chat", json={"query": "Tôi muốn đặt lịch tư vấn"})
+    assert response.json()["form"] == {"kind": "contact", "name": "An"}
+    cache.put_answer.assert_not_called()

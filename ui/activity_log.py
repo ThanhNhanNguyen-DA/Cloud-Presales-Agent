@@ -2,33 +2,35 @@
 Turns the backend's stream events into short, plain-Vietnamese log lines for the
 "Nhật ký hệ thống" panel. No Streamlit here, so it can be unit-tested.
 
-Each entry is a dict: {"t": seconds since the question was sent, "icon": "🧭",
-"text": "...", "level": "info" | "ok" | "warn" | "error"}.
+Each entry is a dict: {"t": seconds since the question was sent, "text": "...",
+"level": "info" | "ok" | "warn" | "error"} (no icons: the level colours the line).
 """
 
 from __future__ import annotations
 
 ROUTE_LABELS = {
-    "calculator": ( "Tính toán chi phí / cấu hình"),
-    "document": ( "Tra cứu tài liệu sản phẩm"),
-    "general": ( "Trò chuyện chung"),
+    "calculator": "Tính toán chi phí / cấu hình",
+    "document": "Tra cứu tài liệu sản phẩm",
+    "general": "Trò chuyện chung",
+    "lead": "Liên hệ / đặt lịch tư vấn",
 }
+UNKNOWN_ROUTE = "Không xác định"
 
 TOOL_LABELS = {
     "calculate_backup_and_cost": "máy tính thời gian sao lưu & chi phí lưu trữ",
     "size_web_app_vm": "công cụ ước tính cấu hình máy chủ",
     "size_database_storage": "công cụ ước tính dung lượng database",
     "search_cloud_documents": "kho tài liệu sản phẩm",
+    "prefill_form": "form liên hệ / nhu cầu cấu hình",
 }
 
 
 def route_badge(route: str | None) -> str:
-    icon, label = ROUTE_LABELS.get(route or "", ("Không xác định"))
-    return f"{icon} {label}"
+    return ROUTE_LABELS.get(route or "", UNKNOWN_ROUTE)
 
 
-def _entry(t: float, icon: str, text: str, level: str = "info") -> dict:
-    return {"t": round(max(0.0, t), 1), "icon": icon, "text": text, "level": level}
+def _entry(t: float, text: str, level: str = "info") -> dict:
+    return {"t": round(max(0.0, t), 1), "text": text, "level": level}
 
 
 def _tools_text(tools: list[str]) -> str:
@@ -59,36 +61,36 @@ def entries_for_event(event: dict, t: float, ctx: dict | None = None) -> list[di
             announced.add(label)
             return [_entry(t, f"Đang dùng: {label}")]
         if node == "cache":
-            return [_entry(t,  "Câu hỏi này đã được trả lời trước đó — dùng lại kết quả đã kiểm tra, "
+            return [_entry(t, "Câu hỏi này đã được trả lời trước đó — dùng lại kết quả đã kiểm tra, "
                                "không tốn lượt gọi AI", "ok")]
         if node == "supervisor":
             ctx["route"] = d.get("route")
-            icon, label = ROUTE_LABELS.get(d.get("route") or "", ( "Không xác định"))
-            out = [_entry(t,  f"Đã hiểu yêu cầu: **{label}**")]
+            label = ROUTE_LABELS.get(d.get("route") or "", UNKNOWN_ROUTE)
+            out = [_entry(t, f"Đã hiểu yêu cầu: **{label}**")]
             if d.get("used_corrections"):
-                out.append(_entry(t,  "Áp dụng góp ý đã được duyệt trước đây"))
+                out.append(_entry(t, "Áp dụng góp ý đã được duyệt trước đây"))
             return out
         if node in ("calculator", "document"):
             tools = d.get("tools") or []
             if not tools:
-                return [_entry(t,  "Chưa đủ thông tin để tính / tra cứu — sẽ hỏi lại bạn", "warn")]
+                return [_entry(t, "Chưa đủ thông tin để tính / tra cứu — sẽ hỏi lại bạn", "warn")]
             new = [name for name in tools if TOOL_LABELS.get(name, name) not in announced]
             announced.update(TOOL_LABELS.get(name, name) for name in tools)
-            out = [_entry(t,  f"Đã dùng: {_tools_text(new)}")] if new else []
+            out = [_entry(t, f"Đã dùng: {_tools_text(new)}")] if new else []
             if d.get("tool_failed"):
-                out.append(_entry(t,  "Không truy cập được kho dữ liệu (lỗi hệ thống, "
+                out.append(_entry(t, "Không truy cập được kho dữ liệu (lỗi hệ thống, "
                                           "không phải là không có thông tin)", "error"))
             elif d.get("found_data") is False:
-                out.append(_entry(t,  "Không tìm thấy dữ liệu phù hợp trong hệ thống", "warn"))
+                out.append(_entry(t, "Không tìm thấy dữ liệu phù hợp trong hệ thống", "warn"))
             return out
         if node == "general":
-            return [_entry(t,  "Trả lời trực tiếp, không cần tra cứu")]
+            return [_entry(t, "Trả lời trực tiếp, không cần tra cứu")]
         if node == "grader":
             verdict = d.get("verdict")
             return {
                 "pass": [_entry(t, "Đã kiểm tra: số liệu khớp với dữ liệu gốc", "ok")],
-                "skipped": [_entry(t,  "Không có số liệu cần đối chiếu")],
-                "retry": [_entry(t,  "Phát hiện số liệu chưa khớp — hệ thống tự soạn lại", "warn")],
+                "skipped": [_entry(t, "Không có số liệu cần đối chiếu")],
+                "retry": [_entry(t, "Phát hiện số liệu chưa khớp — hệ thống tự soạn lại", "warn")],
                 "warn": [_entry(t, "Vẫn còn chênh lệch — câu trả lời có kèm cảnh báo, nên kiểm tra lại", "warn")],
                 "unverified": [_entry(t, "Không tự kiểm tra được — nên kiểm tra lại số liệu", "warn")],
             }.get(verdict, [])
@@ -116,26 +118,26 @@ def entries_for_event(event: dict, t: float, ctx: dict | None = None) -> list[di
 
 
 def grading_status(verdicts: list[str] | None, found_data: bool | None = None,
-                   tool_failed: bool = False) -> tuple[str, str, str] | None:
+                   tool_failed: bool = False) -> tuple[str, str] | None:
     """
-    (label, icon, color) of the fact-check badge under an answer, from the grader's progress
+    (label, color) of the fact-check badge under an answer, from the grader's progress
     verdicts in order; None when nothing was checked (small talk, a clarifying question).
     `found_data=False`: the tools found nothing, so a PASS only means "nothing was invented",
     not that the question was answered; "Verified" would mislead. `tool_failed`: the lookup
     itself broke (e.g. database unreachable), which must not look like "no information".
     """
     if tool_failed:
-        return "Lỗi hệ thống tra cứu",  "red"
+        return "Lỗi hệ thống tra cứu", "red"
     if not verdicts or verdicts[-1] in (None, "skipped"):
         return None
     if verdicts[-1] == "pass" and found_data is False:
-        return "Không có dữ liệu",  "gray"
+        return "Không có dữ liệu", "gray"
     if verdicts[-1] == "pass":
-        return ("Self-Corrected", "blue") if "retry" in verdicts else ("Verified",  "green")
+        return ("Self-Corrected", "blue") if "retry" in verdicts else ("Verified", "green")
     return "Warning", "orange"  # warn / unverified: the answer carries a caveat
 
 
 def format_entry(entry: dict) -> str:
-    """One markdown line: `+1,2s`  text."""
+    """One markdown line: `+1,2s` text."""
     seconds = f"{entry['t']:.1f}".replace(".", ",")
-    return f"<span class='log-time'>+{seconds}s</span> {entry['icon']} {entry['text']}"
+    return f"<span class='log-time'>+{seconds}s</span> {entry['text']}"

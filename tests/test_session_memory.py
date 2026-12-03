@@ -50,15 +50,17 @@ def test_reload_with_sid_restores_the_conversation():
     with patch("requests.get", side_effect=_get):
         at.run()
     assert not at.exception
-    assert at.session_state["session_id"] == "keep-me-123"
-    history = at.session_state["chat_history"]
+    assert at.session_state["active_conversation_id"] == "keep-me-123"
+    conv = at.session_state["conversations"]["keep-me-123"]
+    history = conv["messages"]
     assert [m["content"] for m in history] == ["Câu hỏi cũ", "Trả lời cũ"]
     assert history[1]["restored"] and history[1]["query"] == "Câu hỏi cũ"
+    assert conv["title"] == "Câu hỏi cũ"
 
 
 def test_first_visit_writes_a_new_sid_to_the_url():
     at = _page()
     with patch("requests.get", side_effect=_get):
         at.run()
-    sid = at.session_state["session_id"]
+    sid = at.session_state["active_conversation_id"]
     assert at.query_params["sid"] in (sid, [sid])

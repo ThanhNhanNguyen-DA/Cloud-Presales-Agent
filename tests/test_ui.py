@@ -74,10 +74,10 @@ def test_small_talk_gets_no_quality_score():
 
 
 def test_format_and_badge():
-    line = format_entry({"t": 1.2, "icon": "🧭", "text": "abc", "level": "info"})
+    line = format_entry({"t": 1.2, "text": "abc", "level": "info"})
     assert "+1,2s" in line and "abc" in line
-    assert route_badge("competitor").startswith("❔")   # route removed
-    assert route_badge(None).startswith("❔")
+    assert route_badge("document") == "Tra cứu tài liệu sản phẩm"
+    assert route_badge("competitor") == route_badge(None) == "Không xác định"   # route removed
 
 
 @pytest.mark.parametrize("verdicts, label", [
@@ -134,6 +134,10 @@ def _app():
     return AppTest.from_file(str(UI_DIR / "streamlit_app.py"), default_timeout=30)
 
 
+def _conv(at):
+    return at.session_state["conversations"][at.session_state["active_conversation_id"]]
+
+
 def _fake_post(lines):
     resp = MagicMock(ok=True)
     resp.iter_lines.return_value = iter(lines)
@@ -148,7 +152,7 @@ def test_page_renders_without_backend():
         warnings.simplefilter("error", DeprecationWarning)
         at = _app().run()
     assert not at.exception
-    assert any("Không kết nối" in e.value for e in at.error)
+    assert any("Không kết nối" in m.value and "status-error" in m.value for m in at.markdown)
     assert any("Nhật ký hệ thống" in m.value for m in at.markdown)
 
 
@@ -158,15 +162,15 @@ def test_asking_a_question_fills_chat_and_activity_log():
         at = _app().run()
         at.chat_input[0].set_value("Backup 10GB qua 100Mbps?").run()
     assert not at.exception
-    assert at.session_state["chat_history"][-1]["content"] == "Mất khoảng 16,7 phút."
-    log = at.session_state["activity"][-1]["entries"]
+    assert _conv(at)["messages"][-1]["content"] == "Mất khoảng 16,7 phút."
+    log = _conv(at)["activity"][-1]["entries"]
     texts = " | ".join(e["text"] for e in log)
     for expected in ("Đã nhận câu hỏi", "Tính toán chi phí", "máy tính thời gian sao lưu",
                      "Đang soạn câu trả lời", "số liệu khớp", "bám sát dữ liệu 100%", "Hoàn tất sau 4,2 giây"):
         assert expected in texts
     page = " ".join(m.value for m in at.markdown)
     assert "số liệu khớp" in page and "Mất khoảng 16,7 phút." in page
-    assert at.session_state["chat_history"][-1]["grading"] == ["pass"]
+    assert _conv(at)["messages"][-1]["grading"] == ["pass"]
     assert "Verified" in page  # fact-check badge under the answer
 
 
@@ -175,9 +179,9 @@ def test_backend_error_is_shown_in_plain_words():
          patch("requests.post", _fake_post(_sse({"type": "error", "message": "x"}))):
         at = _app().run()
         at.chat_input[0].set_value("hi").run()
-    last = at.session_state["chat_history"][-1]
+    last = _conv(at)["messages"][-1]
     assert last["is_error"] and "chưa trả lời được" in last["content"]
-    assert at.session_state["activity"][-1]["entries"][-1]["level"] == "error"
+    assert _conv(at)["activity"][-1]["entries"][-1]["level"] == "error"
 
 
 def test_answer_table_line_breaks_render_and_original_answer_is_retained():
@@ -192,7 +196,7 @@ def test_answer_table_line_breaks_render_and_original_answer_is_retained():
         # Re-render history as well as the just-completed response.
         at.run()
     assert not at.exception
-    assert at.session_state["chat_history"][-1]["content"] == answer
+    assert _conv(at)["messages"][-1]["content"] == answer
     rendered = [m for m in at.markdown if "| RDS |" in m.value]
     assert rendered and all(m.proto.allow_html for m in rendered)
     assert all("**Nhanh**<br>• Sao lưu" in m.value for m in rendered)
@@ -204,6 +208,101 @@ def test_database_outage_is_shown_and_no_preset_questions_are_offered():
     with patch("requests.get", return_value=_health("unreachable")):
         at = _app().run()
     assert not at.exception
-    assert any("Kho dữ liệu (Supabase) không truy cập được" in w.value for w in at.warning)
+    assert any("Kho dữ liệu (Supabase) không truy cập được" in m.value and "status-warn" in m.value
+               for m in at.markdown)
+    assert not any("Hệ thống sẵn sàng" in m.value for m in at.markdown)  # one status, not two
     assert not any(b.key and b.key.startswith("example_") for b in at.button)
-    assert [b.label for b in at.button] == ["🆕 Cuộc trò chuyện mới"]
+    assert not at.expander  # the "how to read the log" help is gone
+
+
+def _ask(at, question):
+    at.chat_input[0].set_value(question).run()
+    assert not at.exception
+
+
+def _click(at, key):
+    at.button(key=key).click().run()
+    assert not at.exception
+
+
+def test_conversations_are_kept_separately_and_named_by_their_first_question():
+    long_q = "Backup 10GB qua 100Mbps mất bao lâu và chi phí lưu trữ hàng tháng là bao nhiêu?"
+    with patch("requests.get", return_value=_health()), patch("requests.post", _fake_post(STREAM)) as post:
+        at = _app().run()
+        first = at.session_state["active_conversation_id"]
+        _click(at, "new_conv")  # still empty: reused, no blank duplicate
+        assert len(at.session_state["conversations"]) == 1
+        _ask(at, long_q)
+        post.return_value.iter_lines.return_value = iter(STREAM)
+        _ask(at, "Câu thứ hai")
+        assert _conv(at)["title"] == long_q          # not renamed by later questions
+        assert at.button(key=f"conv_{first}").proto.help == long_q
+
+        _click(at, "new_conv")
+        second = at.session_state["active_conversation_id"]
+        assert second != first and _conv(at)["messages"] == [] and _conv(at)["title"] == "Cuộc trò chuyện mới"
+        assert at.query_params["sid"] in (second, [second])
+        post.return_value.iter_lines.return_value = iter(STREAM)
+        _ask(at, "Hỏi trong cuộc mới")
+        # the backend memory is per conversation
+        assert post.call_args.kwargs["json"]["session_id"] == second
+
+        _click(at, f"conv_{first}")
+        assert at.session_state["active_conversation_id"] == first
+        assert [m["content"] for m in _conv(at)["messages"] if m["role"] == "user"] == [long_q, "Câu thứ hai"]
+        assert len(_conv(at)["activity"]) == 2
+        at.run()  # plain rerun: nothing duplicated
+        assert len(at.session_state["conversations"]) == 2 and len(_conv(at)["messages"]) == 4
+
+
+def test_rename_keeps_messages_and_wins_over_auto_title():
+    with patch("requests.get", return_value=_health()), patch("requests.post", _fake_post(STREAM)):
+        at = _app().run()
+        cid = at.session_state["active_conversation_id"]
+        _click(at, f"rename_{cid}")
+        at.text_input[0].input("   ")
+        at.button[[b.label for b in at.button].index("Lưu")].click().run()   # blank name: ignored
+        assert _conv(at)["title"] == "Cuộc trò chuyện mới" and at.session_state["renaming_id"] is None
+
+        _click(at, f"rename_{cid}")
+        at.text_input[0].input("Khách hàng ABC")
+        at.button[[b.label for b in at.button].index("Hủy")].click().run()
+        assert _conv(at)["title"] == "Cuộc trò chuyện mới"
+
+        _click(at, f"rename_{cid}")
+        at.text_input[0].input("Khách hàng ABC")
+        at.button[[b.label for b in at.button].index("Lưu")].click().run()
+        _ask(at, "Backup 10GB?")
+    assert _conv(at)["title"] == "Khách hàng ABC" and _conv(at)["manually_renamed"]
+    assert [m["role"] for m in _conv(at)["messages"]] == ["user", "assistant"]
+
+
+def test_history_list_collapses_without_losing_conversations():
+    with patch("requests.get", return_value=_health()):
+        at = _app().run()
+        cid = at.session_state["active_conversation_id"]
+        _click(at, "toggle_history")
+        assert not at.session_state["history_expanded"]
+        assert not [b for b in at.button if b.key == f"conv_{cid}"]
+        assert at.button(key="new_conv")  # "+" stays visible
+        _click(at, "toggle_history")
+        assert at.button(key=f"conv_{cid}") and len(at.session_state["conversations"]) == 1
+
+
+def test_interrupted_answer_stays_in_its_own_conversation():
+    import streamlit as st
+    from streamlit.runtime.scriptrunner_utils.exceptions import RerunException
+
+    def stream_then_interrupt():
+        yield STREAM[0]
+        raise RerunException(None)  # what Streamlit raises when the user clicks elsewhere mid-run
+
+    resp = MagicMock(ok=True)
+    resp.iter_lines.side_effect = lambda **_: stream_then_interrupt()
+    resp.__enter__.return_value = resp
+    with patch("requests.get", return_value=_health()), patch("requests.post", MagicMock(return_value=resp)):
+        at = _app().run()
+        _ask(at, "Câu bị ngắt")
+    last = _conv(at)["messages"][-1]
+    assert last["role"] == "assistant" and last["interrupted"] and last["query"] == "Câu bị ngắt"
+    assert len(_conv(at)["activity"]) == 1
