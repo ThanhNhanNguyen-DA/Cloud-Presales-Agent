@@ -50,6 +50,26 @@ Nói đơn giản:
 
 ---
 
+## Hình ảnh hệ thống
+
+**Màn hình chính:** danh sách cuộc trò chuyện bên trái, khung chat ở giữa, "Nhật ký hệ thống" bên phải.
+
+![Màn hình chính](docs/screenshots/home.png)
+
+**Câu hỏi tính toán:** con số lấy từ công cụ tính, kèm thông số đầu vào. Câu hỏi đã hỏi trước đó được trả lời lại từ bộ nhớ đệm trong chưa tới 1 giây.
+
+![Trả lời câu hỏi tính toán](docs/screenshots/calculator-answer.png)
+
+**Câu hỏi tra cứu tài liệu:** trích nguồn tài liệu, nhãn *Verified* sau khi đối chiếu số liệu; nhật ký ghi lại từng bước.
+
+![Trả lời câu hỏi tra cứu tài liệu](docs/screenshots/document-answer.png)
+
+**Form liên hệ / đặt lịch tư vấn:**
+
+![Form liên hệ](docs/screenshots/lead-form.png)
+
+---
+
 ## Những gì dự án đã làm được
 
 Mọi con số dưới đây đều được **đo trên hệ thống thật**, không phải ước đoán.
@@ -96,7 +116,7 @@ Mọi con số dưới đây đều được **đo trên hệ thống thật**, 
 | Chấm độ liên quan | BGE-reranker-v2-m3 (chạy trên máy) | Chọn đúng đoạn tài liệu |
 | Cơ sở dữ liệu | Supabase (PostgreSQL + pgvector) | Tài liệu, hội thoại, góp ý, câu trả lời mẫu |
 | Bộ nhớ đệm | Redis | Câu hỏi trùng không tốn chi phí |
-| Backend / Giao diện | FastAPI / Streamlit | API có streaming; giao diện chat tiếng Việt |
+| Backend / Giao diện | FastAPI / Next.js (TypeScript), Tailwind CSS, shadcn/ui, Vercel AI SDK | API có streaming; giao diện chat tiếng Việt |
 
 ---
 
@@ -104,95 +124,46 @@ Mọi con số dưới đây đều được **đo trên hệ thống thật**, 
 
 ### Cài đặt và chạy
 
-Cần: Python 3.12+, [uv](https://docs.astral.sh/uv/), [Groq API key](https://console.groq.com/keys) miễn phí, một [Supabase project](https://app.supabase.com) và Docker (cho Redis, tùy chọn).
+Cần: Python 3.12+, Node.js 22.18+, [uv](https://docs.astral.sh/uv/), [Groq API key](https://console.groq.com/keys), một [Supabase project](https://app.supabase.com) và Docker (Redis, tùy chọn).
+
+**1. Cài đặt**
 
 ```bash
 uv venv --python python3.12 .venv && source .venv/bin/activate
-uv pip sync requirements.lock            # đúng phiên bản đã kiểm thử
-cp .env.example .env                     # điền GROQ_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY, API_KEYS, ADMIN_API_KEY
+uv pip sync requirements.lock
+npm --prefix ui ci
+cp .env.example .env    # điền GROQ_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY, API_KEYS, ADMIN_API_KEY
 ```
 
-**Cơ sở dữ liệu:** trong Supabase SQL Editor, chạy lần lượt `sql/schema.sql`, `sql/seed_data.sql`, rồi các file trong `sql/migrations/` theo thứ tự số. Lệnh `python -m app.db.run_migration` in sẵn toàn bộ SQL. Dùng **secret key** (`sb_secret_…`); anon key bị RLS chặn.
+**2. Cơ sở dữ liệu và tài liệu:** trong Supabase SQL Editor, chạy `sql/schema.sql`, `sql/seed_data.sql`, rồi các file `sql/migrations/` theo thứ tự số. Sau đó nạp tài liệu:
 
 ```bash
-python -m scripts.ingest_files ./docs --category Feature     # nạp tài liệu PDF / DOCX / TXT / MD
-docker run -d --name presales-redis --restart unless-stopped -p 127.0.0.1:6379:6379 redis:7-alpine   # tùy chọn: cache
-bash scripts/dev.sh                                            # chạy backend :8000 + giao diện :8501
+python -m scripts.ingest_files ./docs --category Feature
 ```
 
-Mở giao diện tại **http://localhost:8501** và tài liệu API tại **http://localhost:8000/docs**.
-
-### Cấu hình chính (`.env`, xem đủ trong `.env.example`)
-
-| Biến | Ý nghĩa |
-|---|---|
-| `LLM_MODELS`, `SUPERVISOR_MODELS`, `GRADER_MODELS` | Chuỗi mô hình theo vai trò, dạng `provider:model` (`groq`, `gemini:`, `hf:`); thiếu key thì mô hình đó bị bỏ qua |
-| `API_KEYS`, `ADMIN_API_KEY` | Khóa truy cập (`label:key`); server không khởi động nếu thiếu |
-| `RERANK_MIN_SCORE` | Ngưỡng độ liên quan của tài liệu (0.1, **chưa hiệu chỉnh**; xem `docs/retrieval-quality.md`) |
-| `HYBRID_SEARCH_ENABLED` | Bật kênh tìm theo từ khóa (cần migration 004) |
-| `HYDE_ENABLED` | Thêm kênh tìm theo câu trả lời giả định (HyDE), mặc định tắt cho tới khi đo trên retrieval eval |
-| `CONTEXT_COMPRESSION_ENABLED` | Nén ngữ cảnh: chỉ giữ câu liên quan (cùng reranker), mặc định tắt |
-| `REDIS_URL`, `ANSWER_CACHE_TTL_SECONDS` | Cache câu hỏi trùng (mặc định 24 giờ; Redis lỗi thì vẫn chạy bình thường) |
-| `CANNED_ANSWERS_ENABLED`, `CANNED_MIN_SIMILARITY` | Câu trả lời mẫu đã duyệt (ngưỡng khớp 0.90) |
-
-### API
-
-| Method | Path | Mô tả |
-|---|---|---|
-| `GET` | `/health` | Trạng thái backend và cơ sở dữ liệu |
-| `POST` | `/chat` | `{"query", "session_id"?}` → `{"route", "response", "ragas"}` |
-| `POST` | `/chat/stream` | SSE: `progress` → `ttft` → `token`… (`reset` khi tự soạn lại) → `ragas` → `final` (văn bản chính thức, kèm cảnh báo nếu có) |
-| `GET` | `/history?session_id=` | Lịch sử một cuộc trò chuyện (tách riêng theo API key) |
-| `POST` | `/feedback` | Góp ý 👍/👎; chỉnh sửa ở trạng thái chờ duyệt |
-| `GET` / `POST` | `/admin/feedback`, `/admin/feedback/{id}/review` | Duyệt góp ý (cần admin key); duyệt xong thì xóa cache |
-
-Mọi endpoint trừ `/health` đều cần header `X-API-Key`.
-
-### Quản lý câu trả lời mẫu
+**3. Chạy hệ thống** (backend :8000 + giao diện :8501)
 
 ```bash
-python -m scripts.canned_answers draft                      # hệ thống tự soạn bản nháp cho danh sách FAQ (chưa dùng)
-python -m scripts.canned_answers list --status draft
-python -m scripts.canned_answers show <id>                  # đọc kỹ trước khi duyệt
-python -m scripts.canned_answers approve <id> --reviewer "Tên" --days 90
-python -m scripts.canned_answers disable <id>
+docker run -d --name presales-redis -p 127.0.0.1:6379:6379 redis:7-alpine   # tùy chọn: cache
+bash scripts/dev.sh
 ```
 
-Một câu mẫu chỉ được dùng khi độ tương đồng ≥ 0.90 **và** các con số cùng tên sản phẩm khớp chính xác ("10GB" ≠ "100GB", "ELB của AWS" ≠ "ELB").
+Mở **http://localhost:8501** (giao diện) và **http://localhost:8000/docs** (API).
 
-### Kiểm thử và đánh giá
+**4. Kiểm thử toàn hệ thống**
 
 ```bash
-python -m evals.audit --refresh                  # KIỂM TOÁN TOÀN HỆ THỐNG: 6 tầng, điểm 0–100, giám khảo AI độc lập (Gemini)
-python -m pytest -q                              # 316 test, không cần mạng (Groq / Supabase / Redis / model đều được giả lập)
-python -m evals.eval_e2e                         # đánh giá end-to-end offline; thêm --live để chạy mô hình thật
-python -m scripts.eval_retrieval_production      # đo độ chính xác truy xuất trên DB thật
-python -m scripts.eval_lexical_stress            # câu hỏi có viết tắt / tên sản phẩm / không dấu
-python -m scripts.eval_orchestrator --models groq:qwen/qwen3.8-27b   # benchmark mô hình điều phối
-python -m scripts.calibrate_retrieval reviewed.json --out calib.json # hiệu chỉnh ngưỡng trên dữ liệu đã gán nhãn
+python -m pytest -q && npm --prefix ui test    # toàn bộ unit test backend + giao diện, không cần mạng
+python -m evals.audit --refresh                # kiểm toán toàn hệ thống: 6 tầng, điểm 0–100
 ```
 
-Chi tiết: [`evals/README.md`](evals/README.md) (bộ đánh giá) và [`docs/retrieval-quality.md`](docs/retrieval-quality.md) (truy xuất, ngưỡng, cách hiệu chỉnh).
+Chi tiết: [`evals/README.md`](evals/README.md) (bộ đánh giá) và [`docs/retrieval-quality.md`](docs/retrieval-quality.md) (chất lượng truy xuất).
 
-### Cấu trúc thư mục
+**5. Quản lý câu trả lời mẫu**
 
-```
-app/
-  main.py                 API (FastAPI): chat, streaming, góp ý, lịch sử, admin
-  graph/                  LangGraph: điều phối viên (supervisor), luồng xử lý, state
-  agents/                 Chuyên gia tính toán và tài liệu, dùng chung vòng gọi công cụ (tool_agent.py)
-  graders/                AI kiểm tra số liệu (Grounding Grader)
-  tools/                  Công cụ tính toán, tìm tài liệu, reranker, bộ nhớ hội thoại và góp ý
-  retrieval/              Tìm kiếm lai (vector + từ khóa), chữ viết tắt, hiệu chỉnh ngưỡng
-  cache.py · canned.py    Cache Redis cho câu hỏi trùng · câu trả lời mẫu đã duyệt
-  llm.py · config.py      Chuỗi mô hình có dự phòng · cấu hình
-  security.py             Khóa API, giới hạn số lần gọi
-  observability.py        Log có request id, số token, độ trễ
-ui/                       Giao diện Streamlit: chat nhiều hội thoại + nhật ký hệ thống
-scripts/                  Nạp tài liệu, câu trả lời mẫu, các benchmark
-evals/                    Bộ đánh giá end-to-end, AI kiểm tra số liệu, RAGAS
-sql/                      Schema, dữ liệu mẫu, migrations
-tests/                    316 test
+```bash
+python -m scripts.canned_answers draft                                   # soạn bản nháp cho FAQ
+python -m scripts.canned_answers approve <id> --reviewer "Tên" --days 90 # duyệt để đưa vào dùng
 ```
 
 ### Hạn chế hiện tại
