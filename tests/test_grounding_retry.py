@@ -234,7 +234,7 @@ def _token(text, msg_id, node="calculator"):
     return ("messages", (AIMessageChunk(content=text, id=msg_id), {"langgraph_node": node}))
 
 
-def test_stream_shows_specialist_drafts_live_and_resets_on_retry():
+def test_stream_never_sends_drafts_only_the_checked_answer():
     events = _events([
         _token("30 min", "m1"),
         ("updates", {"grader": {"final_response": "30 min", "raw_tool_output": "old"}}),
@@ -243,9 +243,10 @@ def test_stream_shows_specialist_drafts_live_and_resets_on_retry():
         ("updates", {"grader": {"final_response": "16.7 min", "route": "calculator"}}),
     ])
     types = [e["type"] for e in events]
-    assert [e["text"] for e in events if e["type"] == "token"] == ["30 min", "16.7 ", "min"]
-    assert types.count("reset") == 1
-    assert types.index("reset") < [i for i, t in enumerate(types) if t == "token"][1]
+    assert [e["text"] for e in events if e["type"] == "token"] == ["16.7 min"]
+    assert "reset" not in types
+    assert types.index("token") > max(i for i, t in enumerate(types) if t == "progress")  # after the last check
+    assert "30 min" not in json.dumps(events)
     final = events[-1]
     assert final["type"] == "final" and final["response"] == "16.7 min"
 
@@ -254,7 +255,7 @@ def test_stream_ignores_supervisor_and_grader_tokens():
     events = _events([_token("calculator", "s1", node="supervisor"), _token("answer", "m1"),
                       _token('{"verdict":"PASS"}', "g1", node="grader"),
                       ("updates", {"grader": {"route": "calculator", "final_response": "checked answer"}})])
-    assert [e["text"] for e in events if e["type"] == "token"] == ["answer"]
+    assert [e["text"] for e in events if e["type"] == "token"] == ["checked answer"]
     assert events[-1]["response"] == "checked answer"
     assert "reset" not in [e["type"] for e in events]
 
@@ -265,7 +266,7 @@ def test_stream_reports_graph_failure():
         raise RuntimeError("all models down")
     events = _events(boom())
     assert events[-1]["type"] == "error"
-    assert "all models down" not in json.dumps(events)
+    assert "all models down" not in json.dumps(events) and "partial" not in json.dumps(events)
 
 
 def test_general_chat_still_streams_without_waiting_for_a_grader():
@@ -277,7 +278,7 @@ def test_stream_delivers_the_grading_warning_in_final():
     answer = "Partially supported answer" + grader.GRADING_WARNING
     events = _events([_token("Unverified draft", "m1"),
                       ("updates", {"grader": {"route": "document", "final_response": answer}})])
-    assert [e["text"] for e in events if e["type"] == "token"] == ["Unverified draft"]
+    assert [e["text"] for e in events if e["type"] == "token"] == [answer]
     assert events[-1]["type"] == "final" and events[-1]["response"] == answer
 
 
@@ -324,3 +325,9 @@ def test_optional_tool_params_accept_null(tool_path, param):
     schema = convert_to_openai_tool(getattr(importlib.import_module(module), name))
     types = {t.get("type") for t in schema["function"]["parameters"]["properties"][param]["anyOf"]}
     assert "null" in types
+
+
+def test_lead_text_written_before_a_tool_call_is_not_shown():
+    events = _events([_token("Let me check", "m1", node="lead"), _token("Form below.", "m2", node="lead"),
+                      ("updates", {"lead": {"route": "lead", "final_response": "Form below."}})])
+    assert [e["text"] for e in events if e["type"] == "token"] == ["Form below."]

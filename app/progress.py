@@ -44,6 +44,21 @@ def found_data(raw_tool_output: str | None) -> bool:
     return any(not _NO_DATA.search(e.split(" -> ", 1)[-1]) for e in entries)
 
 
+_SOURCE = re.compile(  # passage header written by app/tools/rag_tools._format
+    r"^\[\d+\] Service: (?P<service>.*?) \| Category: (?P<category>.*?) \| Source: (?P<source>.*?)"
+    r"(?: \| Section: (?P<section>.*?))?(?: \| fetched \S+)? \| Relevance: ", re.MULTILINE)
+
+
+def sources(raw_tool_output: str | None) -> list[dict]:
+    """Document passages the answer was based on, without duplicates."""
+    found: list[dict] = []
+    for match in _SOURCE.finditer(raw_tool_output or ""):
+        item = match.groupdict()
+        if item not in found:
+            found.append(item)
+    return found
+
+
 def describe_step(node: str, update: dict, raw_before: str | None, attempt: int = 1) -> dict:
     """
     Detail for one `progress` event.

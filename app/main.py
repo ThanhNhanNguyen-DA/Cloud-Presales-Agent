@@ -45,7 +45,7 @@ from app.config import validate_config
 from app.db.supabase_client import supabase
 from app.graph.builder import build_graph
 from app.observability import current_metrics, setup_logging, start_request
-from app.progress import describe_step
+from app.progress import describe_step, sources
 from app.tools.lead_tools import save_lead, sizing_for
 from app.tools.memory_tools import list_feedback, review_feedback, store_feedback
 from app.tools.embedding_tool import get_embedding_model
@@ -270,10 +270,12 @@ async def history(
                          for m in messages][-limit:]}
 
 
-# Nodes that produce the user-facing answer. We stream tokens ONLY from these — the
-# supervisor (intent classification) and grader also call the LLM, but their tokens are
-# internal and must not leak into the answer.
+# Nodes that produce the user-facing answer (their tool calls are announced). The supervisor
+# and grader also call the LLM, but that is internal and must not leak into the answer.
 ANSWER_NODES = {"calculator", "document", "general", "lead"}
+# Streamed token by token. The others can be rewritten (grader retry, text before a tool call),
+# so their answer is sent only once the graph has finished.
+LIVE_NODES = {"general"}
 
 
 
@@ -284,9 +286,9 @@ def _sse(event: dict) -> str:
 @app.post("/chat/stream")
 async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_caller)):
     """
-    Stream the answer token by token via SSE. A specialist's draft streams live; if the
-    grader asks for a retry, a `reset` event discards it, and `final` carries the
-    authoritative text (with any verification warning). A repeated question without
+    Stream the steps and the answer via SSE. A specialist's drafts are never sent: its answer
+    arrives as one `token` after the grader has accepted it (or the retry budget is used up and
+    a warning was added). General chat is not graded and streams live. A repeated question without
     conversation history is answered from the Redis cache (progress node "cache").
 
     Event types (one JSON object per `data:` line):
@@ -296,11 +298,11 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
       - {"type":"ttft","seconds":...}    at the first answer token (time-to-first-token)
       - {"type":"token","text":...}      answer tokens as they are generated
       - {"type":"reset"}                 discard the tokens shown so far: a NEW answer message
-                                         starts (the grader asked for a retry, or the agent
-                                         wrote text before calling a tool)
+                                         starts (general chat only, e.g. a model fallback)
       - {"type":"error","message":...}   the graph failed; no `final` follows
       - {"type":"ragas", ...metrics}     the live scorecard, once the answer is complete
-      - {"type":"final","route","response","ttft","total","ragas"}   once the graph finishes
+      - {"type":"final","route","response","ttft","total","ragas","form","sources"}
+                                         once the graph finishes; sources = passages looked up
 
     The graph is consumed with `graph.astream`; LangGraph runs the sync nodes in worker
     threads, so the event loop is never blocked. RAGAS is scored AFTER the tokens are sent, so it never
@@ -336,7 +338,8 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
                 yield _sse({"type": "ragas", **(hit["ragas"] or {})})
                 yield _sse({"type": "final", "route": hit["route"], "response": hit["response"],
                             "ttft": round(ttft, 3), "total": round(time.perf_counter() - t0, 3),
-                            "ragas": hit["ragas"], "cached": True})
+                            "ragas": hit["ragas"], "cached": True,
+                            "sources": sources(hit.get("raw_tool_output"))})
                 return
             faq = await asyncio.to_thread(canned.find_answer, request.query) if fresh else None
             if faq:  # reviewed canned answer: delivered like any answer, no LLM call
@@ -380,6 +383,8 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
                         if call.get("name"):
                             yield _sse({"type": "progress", "node": "tool_call",
                                         "detail": {"tool": call["name"], "agent": node}})
+                    if node not in LIVE_NODES:
+                        continue  # a draft: the user only sees the checked text, sent below
                     text = message_text(chunk)
                     if not text:
                         continue
@@ -398,7 +403,7 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
             return
 
         if not streamed and final_response:
-            # Text that never came from a streamed LLM message (e.g. the "could not complete" fallback).
+            # The checked answer of a specialist (or text that never came from an LLM message).
             ttft = time.perf_counter() - t0
             yield _sse({"type": "ttft", "seconds": round(ttft, 3)})
             yield _sse({"type": "token", "text": final_response})
@@ -423,6 +428,7 @@ async def chat_stream(request: ChatRequest, caller: str = Depends(security.chat_
             "total": round(time.perf_counter() - t0, 3),
             "ragas": ragas,
             "form": form,
+            "sources": sources(raw_output),
         })
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

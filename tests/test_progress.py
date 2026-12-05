@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.graders.self_rag_grader import GRADING_WARNING, UNVERIFIED_WARNING
 from app.main import app
-from app.progress import describe_step, found_data, tools_used
+from app.progress import describe_step, found_data, sources, tools_used
 from tests.conftest import TEST_API_KEY
 
 RAW_OK = "calculate_backup_and_cost({'data_volume_gb': 10}) -> {'estimated_minutes': 16.7}"
@@ -93,3 +93,15 @@ def test_tool_failure_is_told_apart_from_bad_input():
     bad_input = "calculate_backup_and_cost({'bandwidth_mbps': 0}) -> {'error': 'bandwidth_mbps must be greater than 0'}"
     assert describe_step("document", {"raw_tool_output": outage}, None)["tool_failed"] is True
     assert describe_step("calculator", {"raw_tool_output": bad_input}, None)["tool_failed"] is False
+
+
+def test_sources_come_from_the_passage_headers():
+    from app.tools.rag_tools import RetrievalResult, _format
+    docs = [{"service_name": "RDS", "category": "Feature", "content": "x", "rerank_score": 0.9,
+             "metadata": {"source": "https://a.vn/rds", "section_path": "Sao lưu", "fetched_at": "2026-01-02T00"}},
+            {"service_name": "KMS", "category": "Security", "content": "y", "metadata": {"source": "k.pdf"}}]
+    raw = "search_cloud_documents({}) -> " + _format(RetrievalResult(docs, "vector", "scored", 0.1, []), "T")
+    expected = [{"service": "RDS", "category": "Feature", "source": "https://a.vn/rds", "section": "Sao lưu"},
+                {"service": "KMS", "category": "Security", "source": "k.pdf", "section": None}]
+    assert sources(raw + "\n---\n" + raw) == expected
+    assert sources(RAW_OK) == sources(None) == []

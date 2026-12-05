@@ -11,6 +11,10 @@ if [[ ! -x "$PROJECT_PYTHON" ]]; then
     echo "Install dependencies: uv pip sync requirements.lock"
     exit 1
 fi
+if [[ ! -d ui/node_modules ]]; then
+    echo "Install the UI (Node.js 22.18+): npm --prefix ui ci"
+    exit 1
+fi
 if [[ ! -f .env ]]; then
     echo "Copy .env.example to .env and configure Groq and Supabase first."
     exit 1
@@ -31,9 +35,7 @@ trap 'exit 143' TERM
 
 "$PROJECT_PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 api_pid=$!
-"$PROJECT_PYTHON" -m streamlit run ui/streamlit_app.py \
-    --server.address 127.0.0.1 --server.port 8501 \
-    --server.headless true --browser.gatherUsageStats false &
+(cd ui && exec node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p 8501) &
 ui_pid=$!
 
 echo "Chat UI: http://localhost:8501"

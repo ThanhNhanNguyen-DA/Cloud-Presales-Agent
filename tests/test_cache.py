@@ -105,12 +105,3 @@ def test_approving_a_correction_clears_the_cache(redis):
     with patch("app.main.review_feedback", return_value={"id": "x", "review_status": "approved"}):
         admin.post("/admin/feedback/6f1c2a9e-0b7d-4c55-9a51-3c0e2d4b8f10/review", json={"decision": "approve"})
     assert redis.data == {}
-
-
-def test_activity_log_explains_a_cache_hit():
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-    from activity_log import entries_for_event
-    entry = entries_for_event({"type": "progress", "node": "cache", "detail": {"hit": True}}, 0.1)[0]
-    assert entry["level"] == "ok" and "không tốn lượt gọi AI" in entry["text"]
