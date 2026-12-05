@@ -156,9 +156,12 @@ def test_compression_keeps_short_tables_and_errors_whole():
         assert reranker.compress_documents("q", docs) == docs
 
 
-def test_each_retrieval_appends_one_json_line(rpc, tmp_path):
+@pytest.mark.parametrize("filename", ["retrieval.jsonl", "custom.log"])
+def test_each_retrieval_appends_json_and_readable_logs(rpc, tmp_path, filename):
     import json
-    log = tmp_path / "logs" / "retrieval.jsonl"
+    from app.retrieval.log_format import readable_log_path
+
+    log = tmp_path / "logs" / filename
     rpc.rpc.return_value.execute.return_value = MagicMock(data=[_doc(1), _doc(2)])
     fake = MagicMock()
     fake.predict.return_value = [0.9, 0.01]
@@ -169,3 +172,33 @@ def test_each_retrieval_appends_one_json_line(rpc, tmp_path):
     assert [r["question"] for r in lines] == ["q1", "q2"]
     assert lines[0]["rerank_status"] == "scored" and lines[0]["accepted"] == 1
     assert lines[0]["documents"][0]["score"] == 0.9 and "content" not in lines[0]["documents"][0]
+    readable = readable_log_path(log).read_text(encoding="utf-8")
+    assert readable.count("TRUY XUẤT TÀI LIỆU |") == 2
+    assert readable.index("q1") < readable.index("q2")
+    assert "1 / 2 đoạn được chọn" in readable
+    assert "svc1" in readable and "doc1.docx" in readable and "0.900000" in readable
+    assert "content 1" not in readable and "svc2" not in readable
+
+
+@pytest.mark.parametrize("broken_format", ["jsonl", "readable"])
+def test_log_write_failure_keeps_retrieval_and_other_log_working(tmp_path, monkeypatch, caplog, broken_format):
+    from app.retrieval.log_format import readable_log_path
+
+    log = tmp_path / "retrieval.jsonl"
+    readable = readable_log_path(log)
+    broken = log if broken_format == "jsonl" else readable
+    broken.mkdir()  # opening a directory for append fails even when tests run as root
+    monkeypatch.setattr(rag_tools, "RETRIEVAL_LOG_PATH", str(log))
+    result = rag_tools.RetrievalResult([], "vector", "scored", 0.1)
+    rag_tools._log_retrieval("Không có kết quả?", "Không có kết quả?", None, 0, result, 0.125)
+    working = readable if broken_format == "jsonl" else log
+    assert "Không có kết quả?" in working.read_text(encoding="utf-8")
+    assert "Retrieval log not written" in caplog.text
+
+
+def test_empty_log_path_disables_both_outputs(monkeypatch):
+    monkeypatch.setattr(rag_tools, "RETRIEVAL_LOG_PATH", "")
+    with patch.object(rag_tools, "Path") as path:
+        rag_tools._log_retrieval("q", "q", None, 0,
+                                 rag_tools.RetrievalResult([], "vector", "scored", 0.1), 0.1)
+    path.assert_not_called()

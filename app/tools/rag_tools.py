@@ -27,6 +27,7 @@ from langchain_core.tools import tool
 
 from app.db.supabase_client import supabase
 from app.observability import _request_id
+from app.retrieval.log_format import format_retrieval_record, readable_log_path
 from app.tools.embedding_tool import embed_query
 from app.retrieval.ranking import eligible_documents, expand_aliases, lexical_query, reciprocal_rank_fusion
 from app.tools.reranker import RERANK_MIN_SCORE, compress_documents, rank_documents
@@ -114,7 +115,8 @@ def _vector_search(query: str, *, category: str | None = None,
     return VectorCandidates(rows[:CANDIDATES], legacy=True)
 
 
-# One JSON line per retrieval (empty = off). Passage text is not stored, only ids, sources and scores.
+# JSONL for analysis + a sibling .log for readers (empty path = both off).
+# Passage text is not stored, only ids, sources and scores.
 RETRIEVAL_LOG_PATH = os.getenv("RETRIEVAL_LOG_PATH", "logs/retrieval.jsonl")
 _log_lock = threading.Lock()
 
@@ -133,13 +135,17 @@ def _log_retrieval(question: str, query: str, category: str | None, candidates: 
                        "score": d.get("rerank_score"), "source": (d.get("metadata") or {}).get("source")}
                       for d in result.documents],
     }
-    try:
-        path = Path(RETRIEVAL_LOG_PATH)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _log_lock, path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except OSError as exc:  # a full disk must never break a search
-        logger.warning("Retrieval log not written: %s", exc)
+    path = Path(RETRIEVAL_LOG_PATH)
+    outputs = ((path, json.dumps(record, ensure_ascii=False) + "\n"),
+               (readable_log_path(path), format_retrieval_record(record)))
+    with _log_lock:
+        for destination, text in outputs:
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with destination.open("a", encoding="utf-8") as f:
+                    f.write(text)
+            except OSError as exc:  # either log may fail without breaking retrieval or the other log
+                logger.warning("Retrieval log not written (%s): %s", destination, exc)
 
 
 def retrieve_documents(query: str, *, category: str | None = None,
