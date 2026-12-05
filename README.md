@@ -159,23 +159,6 @@ python -m evals.audit --refresh                # kiểm toán toàn hệ thống
 
 Chi tiết: [`evals/README.md`](evals/README.md) (bộ đánh giá) và [`docs/retrieval-quality.md`](docs/retrieval-quality.md) (chất lượng truy xuất).
 
-### Đọc log truy xuất
-
-Mỗi lượt truy xuất tự ghi thêm vào `logs/retrieval.log`: từng khối riêng với câu hỏi,
-truy vấn mở rộng (nếu có), thời gian theo UTC+07:00, phương thức tìm kiếm, trạng thái
-chấm điểm, số đoạn được chọn và danh sách nguồn kèm điểm, ID. Lượt không có kết quả
-được ghi rõ; điểm là độ liên quan, không phải xác suất câu trả lời đúng.
-`logs/retrieval.jsonl` giữ dữ liệu có cấu trúc để phân tích tự động.
-
-```bash
-tail -f logs/retrieval.log
-.venv/bin/python -m scripts.format_retrieval_logs  # tạo lại bản dễ đọc từ các lượt đã lưu
-```
-
-`RETRIEVAL_LOG_PATH` đổi vị trí JSONL; bản dễ đọc nằm cùng thư mục với đuôi `.log`
-(hoặc `.readable.log` nếu đường dẫn JSONL đã có đuôi `.log`). Đặt biến này thành chuỗi
-rỗng để tắt cả hai log. Log không lưu nội dung các đoạn tài liệu.
-
 ### Hạn chế hiện tại
 
 - **Kho tài liệu chưa có tài liệu SLA, bảo mật và tuân thủ chính thức.** Câu hỏi về các chủ đề này sẽ được trả lời là "chưa có dữ liệu".
