@@ -26,7 +26,6 @@ app/observability.py.
 import asyncio
 import json
 import logging
-import os
 import string
 import time
 from contextlib import asynccontextmanager
@@ -48,7 +47,6 @@ from app.observability import current_metrics, setup_logging, start_request
 from app.progress import describe_step, sources
 from app.tools.lead_tools import save_lead, sizing_for
 from app.tools.memory_tools import list_feedback, review_feedback, store_feedback
-from app.tools.embedding_tool import get_embedding_model
 from app.tools.reranker import get_reranker, rerank_enabled
 from app.tools.conversation_tools import load_conversation_history, save_conversation_turn
 from app.evaluation.metrics import evaluate_answer_async
@@ -62,11 +60,9 @@ async def lifespan(_: FastAPI):
     setup_logging()
     validate_config(server=True)
     security.settings.validate()
-    if os.getenv("WARMUP_EMBEDDINGS", "true").strip().lower() not in {"0", "false", "no"}:
-        # Load the embedding model now (~15 s) instead of on the first user request.
-        await asyncio.to_thread(get_embedding_model)
-        if rerank_enabled():
-            await asyncio.to_thread(get_reranker)
+    if rerank_enabled():
+        # Load the reranker now (~5 s) instead of on the first user request.
+        await asyncio.to_thread(get_reranker)
     yield
 
 

@@ -1,15 +1,15 @@
 """
-Cross-encoder reranking for RAG results.
+Cross-encoder reranking for RAG results (local model, CPU or GPU).
 
 Vector search gives a candidate list fast; a cross-encoder then reads (question, chunk)
-pairs together and re-scores them. Measured on evals/retrieval/ranking.json (60 questions,
-candidates = top 15 from vector search, RTX 3060, fp16):
+pairs together and re-scores them. Measured on evals/retrieval/ranking.json (60 questions):
 
-    first stage only            Hit@1 0.72  MRR 0.83
-    + BAAI/bge-reranker-v2-m3   Hit@1 0.87  MRR 0.91   ~180 ms/query   (default)
-    + mmarco-mMiniLMv2-L12      Hit@1 0.83  MRR 0.90   ~45 ms/query    (lighter option)
+    first stage only                      Hit@1 0.72  MRR 0.83
+    + BAAI/bge-reranker-v2-m3             Hit@1 0.83  MRR 0.89   ~25 s/query on CPU
+    + mmarco-mMiniLMv2-L12 (default)      Hit@1 0.78  MRR 0.86   ~4 s/query on CPU (16 threads)
 
-Scores use a sigmoid scale, NOT calibrated probabilities of answer correctness.
+Voyage's hosted reranker was tried: its free tier (3 requests/min without a card) left most
+questions without passages. Scores use a sigmoid scale, NOT calibrated probabilities of answer correctness.
 RERANK_MIN_SCORE (default 0.1) is a provisional relevance cutoff. Calibrate it on
 reviewed positive AND negative queries with scripts.calibrate_retrieval.
 
@@ -29,10 +29,11 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+RERANK_MODEL = os.getenv("RERANK_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
 RERANK_MIN_SCORE = float(os.getenv("RERANK_MIN_SCORE", "0.1"))
 if not math.isfinite(RERANK_MIN_SCORE) or not 0 <= RERANK_MIN_SCORE <= 1:
     raise ValueError("RERANK_MIN_SCORE must be a finite value in [0, 1].")
+
 
 _model = None
 _lock = threading.Lock()

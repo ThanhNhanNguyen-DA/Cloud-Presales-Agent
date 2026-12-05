@@ -20,7 +20,7 @@ redis>=7.4.1,<8                    # answer cache for repeated questions (option
 python-dotenv>=1.2.4,<2
 numpy>=2.5.4,<3
 
-# Embeddings (local Qwen3-Embedding needs transformers>=4.51)
+# Embeddings: Qwen3-Embedding via API (requests). Reranking: local cross-encoder.
 sentence-transformers>=6.2.0,<7
 transformers>=5.22.1,<6
 torch>=2.15.0,<3

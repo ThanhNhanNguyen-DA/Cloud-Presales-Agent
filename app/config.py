@@ -3,17 +3,21 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Groq is the LLM provider (GPT-OSS 120B, Qwen3.8 fallback). Embeddings run locally on Qwen, so no
-# provider embedding key is needed — GROQ_API_KEY only pays for the chat calls.
+# Groq is the LLM provider (GPT-OSS 120B, Qwen3.8 fallback). Embeddings are an API call too
+# (app/tools/embedding_tool.py); only the reranker runs locally (app/tools/reranker.py).
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 # The backend needs a key that bypasses RLS (sql/migrations/002_security.sql denies anon /
 # publishable keys): the new-format secret key (sb_secret_…), or a legacy service_role key in
 # SUPABASE_KEY. SUPABASE_KEY wins when set, so tests / offline evals keep their dummy key.
 SUPABASE_KEY = os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_SECRET_KEY")
-# Local Hugging Face embedding model (Qwen3-Embedding-0.6B), truncated via MRL to EMBEDDING_DIM.
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B")
+# Qwen3-Embedding-0.6B served by any OpenAI-compatible /embeddings endpoint, truncated via MRL to
+# EMBEDDING_DIM. Must stay the model that embedded the stored vectors, or re-ingest everything.
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "@cf/qwen/qwen3-embedding-0.6b")  # Cloudflare Workers AI name
 EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM", "512"))
+# Cloudflare: https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1/embeddings (free daily quota).
+EMBEDDING_API_URL = os.getenv("EMBEDDING_API_URL")
+EMBEDDING_API_KEY = os.getenv("EMBEDDING_API_KEY")
 
 # Ordered model chains. FallbackChatLLM (app/llm.py) tries them in order and moves on when a
 # model is rate-limited, removed, or returns an invalid tool call. Each entry is
@@ -70,6 +74,8 @@ def validate_config(server: bool = False) -> None:
         ("GROQ_API_KEY", GROQ_API_KEY),
         ("SUPABASE_URL", SUPABASE_URL),
         ("SUPABASE_SECRET_KEY (or SUPABASE_KEY)", SUPABASE_KEY),
+        ("EMBEDDING_API_URL", EMBEDDING_API_URL),
+        ("EMBEDDING_API_KEY", EMBEDDING_API_KEY),
     ]
     if server and os.getenv("AUTH_DISABLED", "").strip().lower() not in {"1", "true", "yes"}:
         required += [("API_KEYS", os.getenv("API_KEYS")), ("ADMIN_API_KEY", os.getenv("ADMIN_API_KEY"))]

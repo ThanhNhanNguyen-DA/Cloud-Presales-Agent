@@ -14,13 +14,19 @@ are fixed here — the model used to pick values like match_count=10, threshold=
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import threading
+import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 
 from langchain_core.tools import tool
 
 from app.db.supabase_client import supabase
+from app.observability import _request_id
 from app.tools.embedding_tool import embed_query
 from app.retrieval.ranking import eligible_documents, expand_aliases, lexical_query, reciprocal_rank_fusion
 from app.tools.reranker import RERANK_MIN_SCORE, compress_documents, rank_documents
@@ -108,11 +114,40 @@ def _vector_search(query: str, *, category: str | None = None,
     return VectorCandidates(rows[:CANDIDATES], legacy=True)
 
 
+# One JSON line per retrieval (empty = off). Passage text is not stored, only ids, sources and scores.
+RETRIEVAL_LOG_PATH = os.getenv("RETRIEVAL_LOG_PATH", "logs/retrieval.jsonl")
+_log_lock = threading.Lock()
+
+
+def _log_retrieval(question: str, query: str, category: str | None, candidates: int,
+                   result: RetrievalResult, seconds: float) -> None:
+    if not RETRIEVAL_LOG_PATH:
+        return
+    record = {
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"), "request_id": _request_id.get(),
+        "question": question, "expanded_query": query if query != question else None, "category": category,
+        "method": result.method, "rerank_status": result.rerank_status, "threshold": result.threshold,
+        "candidates": candidates, "accepted": len(result.documents), "seconds": round(seconds, 3),
+        "notes": result.notes,
+        "documents": [{"id": d.get("id"), "service_name": d.get("service_name"),
+                       "score": d.get("rerank_score"), "source": (d.get("metadata") or {}).get("source")}
+                      for d in result.documents],
+    }
+    try:
+        path = Path(RETRIEVAL_LOG_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _log_lock, path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:  # a full disk must never break a search
+        logger.warning("Retrieval log not written: %s", exc)
+
+
 def retrieve_documents(query: str, *, category: str | None = None,
                        exclude: list[str] | None = None,
                        hybrid: bool | None = None, top_k: int = TOP_K,
                        min_score: float = RERANK_MIN_SCORE) -> RetrievalResult:
     """The shared production/evaluation path: scoped candidates -> RRF -> rerank."""
+    started, question = time.perf_counter(), query
     notes = []
     vector_error: Exception | None = None
     query = expand_aliases(query)  # "KMS" -> "KMS (Key Management Service)" for every stage
@@ -169,7 +204,9 @@ def retrieve_documents(query: str, *, category: str | None = None,
         notes.append("Relevance checking is disabled. These are unverified candidates, not confirmed answers.")
     elif ranked.status == "unavailable":
         notes.append("Relevance checking unavailable. No passages are accepted for factual claims.")
-    return RetrievalResult(ranked.documents, method, ranked.status, ranked.threshold, notes)
+    result = RetrievalResult(ranked.documents, method, ranked.status, ranked.threshold, notes)
+    _log_retrieval(question, query, category, len(candidates), result, time.perf_counter() - started)
+    return result
 
 
 def _format(result: RetrievalResult, title: str) -> str:

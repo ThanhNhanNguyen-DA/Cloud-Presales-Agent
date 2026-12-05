@@ -1,0 +1,50 @@
+# Production stack: Caddy (HTTPS + basic auth) -> Next.js UI -> FastAPI -> Redis.
+# Only Caddy publishes ports. From the repo root:
+#   cp deploy/.env.production.example deploy/.env   # fill it in
+#   docker compose -f deploy/docker-compose.yml up -d --build
+services:
+  api:
+    build: { context: .., dockerfile: deploy/api.Dockerfile }
+    env_file: .env
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    restart: unless-stopped
+    mem_limit: 2g
+    volumes: [api_logs:/srv/logs]   # logs/retrieval.jsonl survives redeploys
+    depends_on: [redis]
+
+  ui:
+    build: { context: .., dockerfile: deploy/ui.Dockerfile }
+    restart: unless-stopped
+    environment:
+      API_BASE_URL: http://api:8000
+      API_KEYS: ${API_KEYS}
+      PRESALES_API_KEY: ${PRESALES_API_KEY:-}
+    depends_on:
+      api: { condition: service_healthy }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}", "--appendonly", "no"]
+    restart: unless-stopped
+    volumes: [redis_data:/data]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?set BASIC_AUTH_HASH in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [ui]
+
+volumes:
+  api_logs:
+  redis_data:
+  caddy_data:
+  caddy_config:

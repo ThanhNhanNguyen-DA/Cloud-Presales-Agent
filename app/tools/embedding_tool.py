@@ -1,60 +1,55 @@
 """
-Shared embedding helper using a local Hugging Face model (Qwen3-Embedding-0.6B).
+Shared embedding helper: Qwen3-Embedding-0.6B through an OpenAI-compatible /embeddings API.
 
-The model is natively 1024-dim but trained with Matryoshka (MRL), so it is
-truncated to EMBEDDING_DIM (512) cleanly. It runs locally — no API key needed for
-embeddings; the weights (~1.2 GB) download and cache on first use.
+The model is natively 1024-dim but trained with Matryoshka (MRL), so the vector is truncated
+to EMBEDDING_DIM (512) and L2-normalized here, exactly as sentence-transformers did when the
+stored vectors were made locally. Normalized vectors keep pgvector's `<=>` cosine correct.
 
-The model (and torch) are loaded lazily on the first `embed_text` call, not at import,
-so importing the app / running the test suite doesn't pay the ~15 s load. The API server
-warms it up at startup instead (app/main.py lifespan), so the first request isn't slow.
-
-Used by the Document Agent (RAG), the Feedback Memory, and the ingestion scripts.
+Settings: EMBEDDING_API_URL, EMBEDDING_API_KEY, EMBEDDING_MODEL, EMBEDDING_DIM.
+Used by the Document Agent (RAG), the Feedback Memory, canned answers and the ingestion scripts.
 """
-import threading
+import math
 
-from app.config import EMBEDDING_DIM, EMBEDDING_MODEL
+import requests
 
-_model = None
-_model_lock = threading.Lock()
+from app.config import EMBEDDING_API_KEY, EMBEDDING_API_URL, EMBEDDING_DIM, EMBEDDING_MODEL
+
+# The model's built-in "query" prompt (config_sentence_transformers.json); documents get none.
+QUERY_PROMPT = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
+
+_session = requests.Session()
 
 
-def get_embedding_model():
-    """Load the SentenceTransformer once (thread-safe) and reuse it."""
-    global _model
-    if _model is None:
-        with _model_lock:
-            if _model is None:  # another thread may have loaded it while we waited
-                from sentence_transformers import SentenceTransformer  # heavy (torch) — deferred
+def _request_embedding(text: str) -> list[float]:
+    """One API call; returns the provider's full-size vector."""
+    response = _session.post(
+        EMBEDDING_API_URL,
+        headers={"Authorization": f"Bearer {EMBEDDING_API_KEY}"},
+        json={"model": EMBEDDING_MODEL, "input": [text], "encoding_format": "float"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    return response.json()["data"][0]["embedding"]
 
-                _model = SentenceTransformer(EMBEDDING_MODEL, truncate_dim=EMBEDDING_DIM)
-    return _model
+
+def _truncate_normalize(vector: list[float]) -> list[float]:
+    vector = vector[:EMBEDDING_DIM]
+    if len(vector) != EMBEDDING_DIM:
+        raise ValueError(f"Embedding API returned {len(vector)} dims, expected >= {EMBEDDING_DIM}")
+    norm = math.sqrt(sum(v * v for v in vector))
+    if not norm or not math.isfinite(norm):
+        raise ValueError("Embedding API returned an empty or invalid vector")
+    return [v / norm for v in vector]
 
 
 def embed_text(text: str) -> list:
-    """
-    Generate a normalized embedding vector for `text`.
-
-    Args:
-        text: The text to embed.
-
-    Returns:
-        A list of EMBEDDING_DIM (512) floats. Vectors are L2-normalized so cosine
-        similarity (pgvector's `<=>` operator) behaves correctly.
-    """
-    vector = get_embedding_model().encode(text, normalize_embeddings=True)
-    return vector.tolist()
+    """Embed a DOCUMENT (no prompt). Returns EMBEDDING_DIM L2-normalized floats."""
+    return _truncate_normalize(_request_embedding(text))
 
 
 def embed_query(text: str) -> list:
     """
-    Embed a search QUERY (as opposed to a document).
-
-    Qwen3-Embedding is trained with an instruction prefix on the query side only (the
-    model's built-in "query" prompt); documents are embedded without it (embed_text).
-    Measured on evals/retrieval/ranking.json: MRR@10 0.81 -> 0.83 and 4x faster batches.
+    Embed a search QUERY. Qwen3-Embedding is trained with an instruction prefix on the query
+    side only. Measured on evals/retrieval/ranking.json: MRR@10 0.81 -> 0.83 with the prefix.
     """
-    model = get_embedding_model()
-    prompts = getattr(model, "prompts", {}) or {}
-    kwargs = {"prompt_name": "query"} if "query" in prompts else {}
-    return model.encode(text, normalize_embeddings=True, **kwargs).tolist()
+    return _truncate_normalize(_request_embedding(QUERY_PROMPT + text))

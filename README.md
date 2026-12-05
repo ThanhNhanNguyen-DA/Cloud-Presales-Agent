@@ -112,8 +112,8 @@ Mọi con số dưới đây đều được **đo trên hệ thống thật**, 
 |---|---|---|
 | Điều phối các tác tử AI | LangGraph | Chuyển câu hỏi qua điều phối viên → chuyên gia → kiểm tra |
 | Mô hình ngôn ngữ | Groq (GPT-OSS 120B / 20B, Qwen3.8), Gemini (dự phòng) | Hiểu câu hỏi, viết câu trả lời, kiểm tra |
-| Hiểu nghĩa văn bản | Qwen3-Embedding-0.6B (chạy trên máy) | Tìm tài liệu theo nghĩa |
-| Chấm độ liên quan | BGE-reranker-v2-m3 (chạy trên máy) | Chọn đúng đoạn tài liệu |
+| Hiểu nghĩa văn bản | Qwen3-Embedding-0.6B (qua API) | Tìm tài liệu theo nghĩa |
+| Chấm độ liên quan | mMiniLMv2 cross-encoder (chạy trên máy) | Chọn đúng đoạn tài liệu |
 | Cơ sở dữ liệu | Supabase (PostgreSQL + pgvector) | Tài liệu, hội thoại, góp ý, câu trả lời mẫu |
 | Bộ nhớ đệm | Redis | Câu hỏi trùng không tốn chi phí |
 | Backend / Giao diện | FastAPI / Next.js (TypeScript), Tailwind CSS, shadcn/ui, Vercel AI SDK | API có streaming; giao diện chat tiếng Việt |
@@ -124,7 +124,7 @@ Mọi con số dưới đây đều được **đo trên hệ thống thật**, 
 
 ### Cài đặt và chạy
 
-Cần: Python 3.12+, Node.js 22.18+, [uv](https://docs.astral.sh/uv/), [Groq API key](https://console.groq.com/keys), một [Supabase project](https://app.supabase.com) và Docker (Redis, tùy chọn).
+Cần: Python 3.12+, Node.js 22.18+, [uv](https://docs.astral.sh/uv/), [Groq API key](https://console.groq.com/keys), một [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) có quyền Workers AI (embedding Qwen3-Embedding-0.6B, free theo ngày), một [Supabase project](https://app.supabase.com) và Docker (Redis, tùy chọn).
 
 **1. Cài đặt**
 
@@ -158,13 +158,6 @@ python -m evals.audit --refresh                # kiểm toán toàn hệ thống
 ```
 
 Chi tiết: [`evals/README.md`](evals/README.md) (bộ đánh giá) và [`docs/retrieval-quality.md`](docs/retrieval-quality.md) (chất lượng truy xuất).
-
-**5. Quản lý câu trả lời mẫu**
-
-```bash
-python -m scripts.canned_answers draft                                   # soạn bản nháp cho FAQ
-python -m scripts.canned_answers approve <id> --reviewer "Tên" --days 90 # duyệt để đưa vào dùng
-```
 
 ### Hạn chế hiện tại
 

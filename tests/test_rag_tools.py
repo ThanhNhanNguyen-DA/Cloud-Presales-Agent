@@ -83,14 +83,16 @@ def test_llm_cannot_set_thresholds_any_more():
     assert set(props) == {"query", "category"}
 
 
-def test_embed_query_uses_the_query_prompt():
+def test_embed_query_uses_the_query_prompt_and_truncates_to_unit_length():
     from app.tools import embedding_tool
-    model = MagicMock()
-    model.prompts = {"query": "Instruct: ..."}
-    model.encode.return_value = MagicMock(tolist=lambda: [0.1])
-    with patch.object(embedding_tool, "get_embedding_model", return_value=model):
-        embedding_tool.embed_query("hello")
-    assert model.encode.call_args.kwargs["prompt_name"] == "query"
+    full = [3.0, 4.0] + [0.0] * (embedding_tool.EMBEDDING_DIM - 2) + [9.0] * 512  # 1024-dim, tail dropped
+    with patch.object(embedding_tool, "_request_embedding", return_value=full) as api:
+        vector = embedding_tool.embed_query("hello")
+        assert embedding_tool.embed_text("doc") == vector  # documents: same math, no prompt
+    assert api.call_args_list[0].args[0] == embedding_tool.QUERY_PROMPT + "hello"
+    assert api.call_args_list[1].args[0] == "doc"
+    assert len(vector) == embedding_tool.EMBEDDING_DIM and vector[:2] == [0.6, 0.8]
+
 
 
 def test_empty_category_filter_retries_without_it(rpc):
@@ -152,3 +154,18 @@ def test_compression_keeps_short_tables_and_errors_whole():
     with patch.object(reranker, "get_reranker", side_effect=RuntimeError("OOM")):
         docs = [_doc(1, content=LONG)]
         assert reranker.compress_documents("q", docs) == docs
+
+
+def test_each_retrieval_appends_one_json_line(rpc, tmp_path):
+    import json
+    log = tmp_path / "logs" / "retrieval.jsonl"
+    rpc.rpc.return_value.execute.return_value = MagicMock(data=[_doc(1), _doc(2)])
+    fake = MagicMock()
+    fake.predict.return_value = [0.9, 0.01]
+    with patch.object(rag_tools, "RETRIEVAL_LOG_PATH", str(log)), patch.object(reranker, "get_reranker", return_value=fake):
+        rag_tools.search_cloud_documents.invoke({"query": "q1"})
+        rag_tools.search_cloud_documents.invoke({"query": "q2"})
+    lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [r["question"] for r in lines] == ["q1", "q2"]
+    assert lines[0]["rerank_status"] == "scored" and lines[0]["accepted"] == 1
+    assert lines[0]["documents"][0]["score"] == 0.9 and "content" not in lines[0]["documents"][0]

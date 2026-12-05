@@ -231,7 +231,7 @@ def patches(live: bool) -> ExitStack:
             "app.tools.memory_tools.embed_text": lambda _t: [0.0],
             "app.tools.reranker.rerank_enabled": lambda: False,
             "app.db.supabase_client.get_supabase_client": _blocked,
-            "app.tools.embedding_tool.get_embedding_model": _blocked,
+            "app.tools.embedding_tool._request_embedding": _blocked,
             "app.tools.reranker.get_reranker": _blocked,
             "app.graph.supervisor.llm": OracleSupervisor(), "app.graph.builder.llm": OracleGeneral(),
             "app.agents.calculator_agent.llm_with_tools": agent,
